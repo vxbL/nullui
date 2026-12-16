@@ -1,0 +1,1807 @@
+--[[
+	ECLIPSE UI LIBRARY  v1.0.0
+	A minimal hairline-style Roblox UI library.
+
+	Features
+	  - Window, tabs, two-column sections
+	  - Toggle, Slider, Dropdown (single + multi), Keybind (hold/toggle/always/press),
+	    Button, Textbox, Label, Divider
+	  - Keybind chips can be attached to toggles
+	  - Flags (Eclipse.Flags / Eclipse.Options) + config save / load / delete / autoload / export / import
+	  - Full controller support (d-pad / left stick to move, A select, X rebind, Y mode,
+	    LB / RB tabs, B back, Select toggles the menu)
+	  - Theme tokens that can be changed at runtime (hook point for a color picker)
+	  - Notifications
+
+	Config storage
+	  If your environment exposes writefile / readfile / isfolder / makefolder / listfiles / delfile
+	  configs are saved to disk under Eclipse.Folder. In plain Roblox Studio there is no file
+	  access, so configs live in memory for the session (Export / Import still work).
+
+	Quick start
+	  local Eclipse = require(path.to.Eclipse)
+	  local Window  = Eclipse:CreateWindow({ Title = "eclipse" })
+	  local Tab     = Window:AddTab("main")
+	  local Section = Tab:AddSection("example")
+	  Section:AddToggle("my_flag", { Name = "thing", Callback = function(v) print(v) end })
+	  Window:AddSettingsTab()
+	  Eclipse:LoadAutoload()
+]]
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local ContextActionService = game:GetService("ContextActionService")
+
+local LocalPlayer = Players.LocalPlayer
+
+local Eclipse = {
+	Version = "1.0.0",
+	Flags = {},    -- Eclipse.Flags.my_flag -> current value
+	Options = {},  -- Eclipse.Options.my_flag -> element object (:Set / :Get / ...)
+	Folder = "eclipse",
+	Theme = {
+		ink = Color3.fromRGB(13, 12, 18),
+		panel = Color3.fromRGB(19, 18, 25),
+		raise = Color3.fromRGB(25, 24, 33),
+		line = Color3.fromRGB(50, 48, 63),
+		bone = Color3.fromRGB(233, 228, 218),
+		dim = Color3.fromRGB(122, 118, 136),
+		glow = Color3.fromRGB(255, 138, 168),
+	},
+	NotificationsEnabled = true,
+	Binding = nil,     -- keybind element currently waiting for input
+	NavLock = nil,     -- table of handlers that temporarily owns controller navigation
+	PadMode = false,   -- true while the last input came from a gamepad
+	ActiveWindow = nil,
+	_conns = {},
+	_themed = {},
+	_redraws = {},
+	_keybinds = {},
+	_windows = {},
+	_memory = { configs = {}, autoload = nil },
+}
+
+----------------------------------------------------------------------
+-- Utilities
+----------------------------------------------------------------------
+local function connect(signal, fn)
+	local c = signal:Connect(fn)
+	table.insert(Eclipse._conns, c)
+	return c
+end
+
+local function safe(fn, ...)
+	local ok, err = pcall(fn, ...)
+	if not ok then warn("[eclipse] callback error: " .. tostring(err)) end
+end
+
+local function new(class, props, parent)
+	local inst = Instance.new(class)
+	if inst:IsA("GuiButton") then
+		inst.AutoButtonColor = false
+		inst.Selectable = false -- stop Roblox's built-in gamepad selection fighting ours
+	end
+	for k, v in pairs(props or {}) do inst[k] = v end
+	if parent then inst.Parent = parent end
+	return inst
+end
+
+-- binds a property to a theme token so Eclipse:SetTheme can recolor it live
+local function skin(inst, prop, key)
+	inst[prop] = Eclipse.Theme[key]
+	table.insert(Eclipse._themed, { inst, prop, key })
+	return inst
+end
+
+local function tween(obj, time, props, style, dir)
+	local t = TweenService:Create(
+		obj,
+		TweenInfo.new(time, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out),
+		props
+	)
+	t:Play()
+	return t
+end
+
+local function apply(obj, props, animate, time)
+	if animate then
+		tween(obj, time or 0.25, props)
+	else
+		for k, v in pairs(props) do obj[k] = v end
+	end
+end
+
+local function corner(inst, radius)
+	return new("UICorner", { CornerRadius = radius }, inst)
+end
+
+local function stroke(inst, key, thickness)
+	local s = new("UIStroke", {
+		Thickness = thickness or 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, inst)
+	skin(s, "Color", key)
+	return s
+end
+
+local function padding(inst, l, t, r, b)
+	return new("UIPadding", {
+		PaddingLeft = UDim.new(0, l), PaddingTop = UDim.new(0, t),
+		PaddingRight = UDim.new(0, r), PaddingBottom = UDim.new(0, b),
+	}, inst)
+end
+
+local function text(parent, str, size, key, font, align)
+	local l = new("TextLabel", {
+		BackgroundTransparency = 1,
+		Text = str,
+		TextSize = size,
+		Font = font or Enum.Font.Jura,
+		TextXAlignment = align or Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, parent)
+	skin(l, "TextColor3", key)
+	return l
+end
+
+local function decimalsOf(inc)
+	local frac = tostring(inc):match("%.(%d+)")
+	return frac and #frac or 0
+end
+
+-- snaps n to the nearest multiple of inc without float noise (0.35, not 0.35000000000000003)
+local function roundTo(n, inc)
+	if not inc or inc <= 0 then return n end
+	local r = math.floor(n / inc + 0.5) * inc
+	return tonumber(string.format("%." .. decimalsOf(inc) .. "f", r)) or r
+end
+
+local function sameValue(a, b)
+	if type(a) == "table" and type(b) == "table" then
+		if #a ~= #b then return false end
+		for i = 1, #a do if a[i] ~= b[i] then return false end end
+		return true
+	end
+	return a == b
+end
+
+local function isGamepadInput(input)
+	return input.UserInputType.Name:match("^Gamepad%d") ~= nil
+end
+
+----------------------------------------------------------------------
+-- Keys: display names + (de)serialisation
+----------------------------------------------------------------------
+local PAD_NAMES = {
+	ButtonA = "A", ButtonB = "B", ButtonX = "X", ButtonY = "Y",
+	ButtonL1 = "LB", ButtonR1 = "RB", ButtonL2 = "LT", ButtonR2 = "RT",
+	ButtonL3 = "LS", ButtonR3 = "RS", ButtonStart = "start", ButtonSelect = "select",
+	DPadUp = "up", DPadDown = "down", DPadLeft = "left", DPadRight = "right",
+}
+
+local function isPadKey(key)
+	return key ~= nil and key.EnumType == Enum.KeyCode and PAD_NAMES[key.Name] ~= nil
+end
+
+local function keyDisplay(key)
+	if not key then return "none" end
+	if key.EnumType == Enum.UserInputType then
+		local n = key.Name:match("^MouseButton(%d)$")
+		return n and ("m" .. n) or key.Name:lower()
+	end
+	if PAD_NAMES[key.Name] then return "pad " .. PAD_NAMES[key.Name] end
+	local n = key.Name:gsub("^Left", "L"):gsub("^Right", "R")
+	return n:lower()
+end
+
+local function keyToString(key)
+	if not key then return "None" end
+	return (key.EnumType == Enum.KeyCode and "KeyCode." or "UserInputType.") .. key.Name
+end
+
+local function stringToKey(s)
+	if type(s) ~= "string" then return nil end
+	local kind, name = s:match("^(%w+)%.(%w+)$")
+	if not kind then return nil end
+	local ok, item = pcall(function()
+		return kind == "KeyCode" and Enum.KeyCode[name] or Enum.UserInputType[name]
+	end)
+	return ok and item or nil
+end
+
+local function inputMatches(kb, input)
+	local k = kb.Key
+	if not k then return false end
+	if k.EnumType == Enum.KeyCode then return input.KeyCode == k end
+	return input.UserInputType == k
+end
+
+----------------------------------------------------------------------
+-- Theme
+----------------------------------------------------------------------
+function Eclipse:SetTheme(key, color)
+	if not self.Theme[key] then return end
+	self.Theme[key] = color
+	for _, entry in ipairs(self._themed) do
+		local inst, prop, k = entry[1], entry[2], entry[3]
+		if k == key and inst.Parent then inst[prop] = color end
+	end
+	for _, redraw in ipairs(self._redraws) do pcall(redraw) end
+end
+
+----------------------------------------------------------------------
+-- Config storage (disk when available, memory otherwise)
+----------------------------------------------------------------------
+local hasFS = type(writefile) == "function" and type(readfile) == "function"
+	and type(isfile) == "function" and type(isfolder) == "function"
+	and type(makefolder) == "function" and type(listfiles) == "function"
+	and type(delfile) == "function"
+
+Eclipse.HasFileAccess = hasFS
+
+local function cleanName(name)
+	name = tostring(name or ""):gsub("[^%w%-_ ]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+	return name
+end
+
+function Eclipse:SetFolder(folder)
+	self.Folder = folder
+	if hasFS then
+		pcall(function()
+			if not isfolder(folder) then makefolder(folder) end
+			if not isfolder(folder .. "/configs") then makefolder(folder .. "/configs") end
+		end)
+	end
+end
+
+function Eclipse:Export()
+	local data = {}
+	for flag, el in pairs(self.Options) do
+		if el.Config and el.Serialize then data[flag] = el:Serialize() end
+	end
+	return HttpService:JSONEncode(data)
+end
+
+function Eclipse:Import(json)
+	local ok, data = pcall(HttpService.JSONDecode, HttpService, json)
+	if not ok or type(data) ~= "table" then return false, "invalid config" end
+	local applied = 0
+	for flag, value in pairs(data) do
+		local el = self.Options[flag]
+		if el and el.Config and el.Deserialize then
+			if pcall(el.Deserialize, el, value) then applied += 1 end
+		end
+	end
+	return true, applied
+end
+
+function Eclipse:ListConfigs()
+	local names = {}
+	if hasFS then
+		pcall(function()
+			for _, path in ipairs(listfiles(self.Folder .. "/configs")) do
+				local n = path:match("([^/\\]+)%.json$")
+				if n then table.insert(names, n) end
+			end
+		end)
+	else
+		for n in pairs(self._memory.configs) do table.insert(names, n) end
+	end
+	table.sort(names)
+	return names
+end
+
+function Eclipse:SaveConfig(name)
+	name = cleanName(name)
+	if name == "" then return false, "config needs a name" end
+	local json = self:Export()
+	if hasFS then
+		local ok, err = pcall(writefile, self.Folder .. "/configs/" .. name .. ".json", json)
+		if not ok then return false, tostring(err) end
+	else
+		self._memory.configs[name] = json
+	end
+	return true
+end
+
+function Eclipse:LoadConfig(name)
+	name = cleanName(name)
+	if name == "" then return false, "pick a config first" end
+	local json
+	if hasFS then
+		local path = self.Folder .. "/configs/" .. name .. ".json"
+		if not isfile(path) then return false, "config not found" end
+		local ok, res = pcall(readfile, path)
+		if not ok then return false, tostring(res) end
+		json = res
+	else
+		json = self._memory.configs[name]
+		if not json then return false, "config not found" end
+	end
+	return self:Import(json)
+end
+
+function Eclipse:DeleteConfig(name)
+	name = cleanName(name)
+	if name == "" then return false, "pick a config first" end
+	if hasFS then
+		local path = self.Folder .. "/configs/" .. name .. ".json"
+		if not isfile(path) then return false, "config not found" end
+		pcall(delfile, path)
+	else
+		if not self._memory.configs[name] then return false, "config not found" end
+		self._memory.configs[name] = nil
+	end
+	if self:GetAutoload() == name then self:SetAutoload(nil) end
+	return true
+end
+
+function Eclipse:SetAutoload(name)
+	name = name and cleanName(name) or nil
+	if hasFS then
+		local path = self.Folder .. "/autoload.txt"
+		if name and name ~= "" then pcall(writefile, path, name)
+		elseif isfile(path) then pcall(delfile, path) end
+	else
+		self._memory.autoload = (name ~= "" and name) or nil
+	end
+end
+
+function Eclipse:GetAutoload()
+	if hasFS then
+		local path = self.Folder .. "/autoload.txt"
+		if isfile(path) then
+			local ok, res = pcall(readfile, path)
+			if ok and res ~= "" then return res end
+		end
+		return nil
+	end
+	return self._memory.autoload
+end
+
+function Eclipse:LoadAutoload()
+	local name = self:GetAutoload()
+	if not name then return false end
+	local ok, info = self:LoadConfig(name)
+	if ok then self:Notify("config", "autoloaded " .. name .. " (" .. tostring(info) .. " options)", 3) end
+	return ok
+end
+
+----------------------------------------------------------------------
+-- Spine: the left edge of each window fills as toggles are switched on
+----------------------------------------------------------------------
+function Eclipse:_refreshSpine()
+	local total, active = 0, 0
+	for _, el in pairs(self.Options) do
+		if el.Kind == "Toggle" and el.Opts.Spine ~= false then
+			total += 1
+			if el.Value then active += 1 end
+		end
+	end
+	local frac = total > 0 and active / total or 0
+	for _, win in ipairs(self._windows) do
+		if win.Spine then tween(win.Spine, 0.5, { Size = UDim2.new(0, 2, frac, 0) }) end
+	end
+end
+
+----------------------------------------------------------------------
+-- Notifications
+----------------------------------------------------------------------
+function Eclipse:Notify(title, body, duration)
+	local holder = self._notifHolder
+	if not self.NotificationsEnabled or not holder then return end
+	duration = duration or 4
+
+	local note = new("CanvasGroup", {
+		Size = UDim2.fromOffset(260, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BorderSizePixel = 0,
+		GroupTransparency = 1,
+	}, holder)
+	skin(note, "BackgroundColor3", "panel")
+	corner(note, UDim.new(0, 6))
+	stroke(note, "line", 1)
+	padding(note, 16, 10, 12, 14)
+	new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, note)
+
+	local t = text(note, title, 15, "bone", Enum.Font.Jura)
+	t.Size = UDim2.new(1, 0, 0, 20)
+	t.LayoutOrder = 1
+	local b = text(note, body or "", 14, "dim")
+	b.Size = UDim2.new(1, 0, 0, 0)
+	b.AutomaticSize = Enum.AutomaticSize.Y
+	b.TextWrapped = true
+	b.TextTruncate = Enum.TextTruncate.None
+	b.LayoutOrder = 2
+
+	local accent = new("Frame", { Size = UDim2.new(0, 2, 1, 0), BorderSizePixel = 0, ZIndex = 2 }, note)
+	skin(accent, "BackgroundColor3", "glow")
+	local bar = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 1), AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.fromScale(0, 1), BorderSizePixel = 0, ZIndex = 2,
+	}, note)
+	skin(bar, "BackgroundColor3", "glow")
+
+	tween(note, 0.35, { GroupTransparency = 0 })
+	tween(bar, duration, { Size = UDim2.new(0, 0, 0, 1) }, Enum.EasingStyle.Linear)
+	task.delay(duration, function()
+		if note.Parent then
+			tween(note, 0.3, { GroupTransparency = 1 })
+			task.wait(0.35)
+			note:Destroy()
+		end
+	end)
+end
+
+----------------------------------------------------------------------
+-- Element base
+----------------------------------------------------------------------
+local Element = {}
+Element.__index = Element
+
+local Section = {}
+Section.__index = Section
+
+function Element:OnChanged(fn)
+	table.insert(self.Listeners, fn)
+	return self
+end
+
+function Element:_fire(...)
+	if self.Flag then Eclipse.Flags[self.Flag] = self:Get() end
+	for _, fn in ipairs(self.Listeners) do task.spawn(safe, fn, ...) end
+	local cb = self.Opts.Callback
+	if cb then task.spawn(safe, cb, ...) end
+end
+
+function Element:SetFocused(on)
+	if self._focusStroke then tween(self._focusStroke, 0.15, { Transparency = on and 0 or 1 }) end
+end
+
+function Element:SetVisible(v)
+	self.Root.Visible = v
+end
+
+function Element:Destroy()
+	if self.Flag then
+		Eclipse.Options[self.Flag] = nil
+		Eclipse.Flags[self.Flag] = nil
+	end
+	local tab = self.Section and self.Section.Tab
+	if tab then
+		local i = table.find(tab.Focusables, self)
+		if i then table.remove(tab.Focusables, i) end
+	end
+	self.Root:Destroy()
+end
+
+local function register(el)
+	if el.Flag then
+		if Eclipse.Options[el.Flag] then warn("[eclipse] duplicate flag '" .. el.Flag .. "'") end
+		Eclipse.Options[el.Flag] = el
+		Eclipse.Flags[el.Flag] = el:Get()
+	end
+	local redraw = el._redraw
+	if redraw then table.insert(Eclipse._redraws, redraw) end
+end
+
+function Section:_order()
+	self._o += 1
+	return self._o
+end
+
+-- builds the row container, hover tint and controller focus ring shared by every element
+function Section:_base(kind, flag, opts, height)
+	opts = opts or {}
+	local root = new("Frame", {
+		Name = flag or kind,
+		Size = UDim2.new(1, 0, 0, height),
+		BackgroundTransparency = 1,
+		LayoutOrder = self:_order(),
+	}, self.Body)
+
+	local hi = new("Frame", {
+		Name = "Focus",
+		Size = UDim2.new(1, 8, 1, -2),
+		Position = UDim2.fromOffset(-4, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+	}, root)
+	skin(hi, "BackgroundColor3", "glow")
+	corner(hi, UDim.new(0, 5))
+	local hs = stroke(hi, "glow", 1)
+	hs.Transparency = 1
+
+	local el = setmetatable({
+		Kind = kind, Flag = flag, Root = root, Section = self, Opts = opts,
+		Listeners = {}, Column = self.Column,
+		Config = opts.Config ~= false and flag ~= nil,
+		_hi = hi, _focusStroke = hs,
+	}, Element)
+
+	root.MouseEnter:Connect(function() tween(hi, 0.2, { BackgroundTransparency = 0.94 }) end)
+	root.MouseLeave:Connect(function() tween(hi, 0.2, { BackgroundTransparency = 1 }) end)
+
+	if opts.Focusable ~= false then table.insert(self.Tab.Focusables, el) end
+	return el
+end
+
+----------------------------------------------------------------------
+-- Keybind (standalone row, or attached to a toggle)
+----------------------------------------------------------------------
+local MODES = { "Toggle", "Hold", "Always" }
+
+local function setupKeybind(el, host, xOffset)
+	local opts = el.Opts
+	el.Key = typeof(opts.Default) == "EnumItem" and opts.Default or nil
+	el.Mode = opts.Mode or "Toggle"
+	el.State = false
+	el.Cyclable = el.Mode ~= "Press"
+	el._keyListeners = {}
+
+	local box = new("Frame", {
+		Size = UDim2.fromOffset(0, 22), AutomaticSize = Enum.AutomaticSize.X,
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, xOffset, 0.5, 0),
+		BackgroundTransparency = 1, ZIndex = 3,
+	}, host)
+	new("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8),
+		HorizontalAlignment = Enum.HorizontalAlignment.Right,
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, box)
+
+	local modeLabel = text(box, "", 12, "dim", nil, Enum.TextXAlignment.Right)
+	modeLabel.Size = UDim2.fromOffset(0, 22)
+	modeLabel.AutomaticSize = Enum.AutomaticSize.X
+	modeLabel.ZIndex = 3
+	modeLabel.LayoutOrder = 1
+
+	local chip = new("TextButton", {
+		Size = UDim2.fromOffset(0, 22), AutomaticSize = Enum.AutomaticSize.X,
+		BackgroundTransparency = 1, Text = "", TextSize = 12, Font = Enum.Font.Jura,
+		ZIndex = 3, LayoutOrder = 2,
+	}, box)
+	skin(chip, "TextColor3", "bone")
+	corner(chip, UDim.new(0, 4))
+	local chipStroke = stroke(chip, "line", 1)
+	padding(chip, 8, 0, 8, 0)
+
+	local function draw()
+		local binding = Eclipse.Binding == el
+		chip.Text = binding and "..." or keyDisplay(el.Key)
+		chipStroke.Color = binding and Eclipse.Theme.glow or Eclipse.Theme.line
+		modeLabel.Visible = el.Cyclable
+		modeLabel.Text = el.Mode:lower()
+		modeLabel.TextColor3 = el.State and Eclipse.Theme.glow or Eclipse.Theme.dim
+	end
+	el._draw = draw
+	el._redraw = draw
+
+	function el:Get() return self.State end
+	function el:GetKey() return self.Key end
+	function el:OnKeyChanged(fn)
+		table.insert(self._keyListeners, fn)
+		return self
+	end
+
+	function el:SetState(v, silent)
+		v = v == true
+		if v == self.State then return end
+		self.State = v
+		draw()
+		if not silent then self:_fire(v) end
+	end
+
+	function el:SetKey(k)
+		self.Key = k
+		draw()
+		for _, fn in ipairs(self._keyListeners) do task.spawn(safe, fn, k) end
+	end
+
+	function el:SetMode(m)
+		if not table.find(MODES, m) and m ~= "Press" then return end
+		self.Mode = m
+		if m == "Always" then self:SetState(true)
+		elseif m ~= "Press" and self.State then self:SetState(false) end
+		draw()
+	end
+
+	function el:CycleMode()
+		if not self.Cyclable then return end
+		local i = table.find(MODES, self.Mode) or 1
+		self:SetMode(MODES[i % #MODES + 1])
+	end
+
+	function el:StartBinding()
+		local prev = Eclipse.Binding
+		Eclipse.Binding = self
+		if prev and prev._draw then prev._draw() end
+		draw()
+	end
+
+	function el:StopBinding()
+		if Eclipse.Binding == self then Eclipse.Binding = nil end
+		draw()
+	end
+
+	function el:Serialize() return { key = keyToString(self.Key), mode = self.Mode } end
+	function el:Deserialize(d)
+		if type(d) ~= "table" then return end
+		self:SetKey(stringToKey(d.key))
+		if d.mode then self:SetMode(d.mode) end
+	end
+
+	chip.MouseButton1Click:Connect(function() el:StartBinding() end)
+	chip.MouseButton2Click:Connect(function() el:CycleMode() end)
+
+	if el.Mode == "Always" then el.State = true end
+	draw()
+	table.insert(Eclipse._keybinds, el)
+end
+
+----------------------------------------------------------------------
+-- Toggle
+----------------------------------------------------------------------
+function Section:AddToggle(flag, opts)
+	opts = opts or {}
+	local el = self:_base("Toggle", flag, opts, 34)
+	el.Value = opts.Default == true
+
+	local name = text(el.Root, opts.Name or flag or "toggle", 16, "dim")
+	name.Size = UDim2.new(1, -60, 1, 0)
+
+	local click = new("TextButton", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "",
+	}, el.Root)
+
+	local track = new("Frame", {
+		Size = UDim2.fromOffset(40, 2), AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -5, 0.5, 0), BorderSizePixel = 0,
+	}, el.Root)
+	skin(track, "BackgroundColor3", "line")
+	local fill = new("Frame", { Size = UDim2.fromScale(0, 1), BorderSizePixel = 0 }, track)
+	skin(fill, "BackgroundColor3", "glow")
+	local bead = new("Frame", {
+		Size = UDim2.fromOffset(10, 10), AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0, 0.5), BorderSizePixel = 0, ZIndex = 2,
+	}, track)
+	corner(bead, UDim.new(1, 0))
+
+	local function draw(animate)
+		local on = el.Value
+		apply(fill, { Size = UDim2.fromScale(on and 1 or 0, 1) }, animate)
+		apply(bead, {
+			Position = UDim2.fromScale(on and 1 or 0, 0.5),
+			BackgroundColor3 = on and Eclipse.Theme.glow or Eclipse.Theme.dim,
+		}, animate)
+		apply(name, { TextColor3 = on and Eclipse.Theme.bone or Eclipse.Theme.dim }, animate)
+	end
+	el._redraw = function() draw(false) end
+	draw(false)
+
+	function el:Get() return self.Value end
+	function el:Set(v, silent)
+		v = v == true
+		if v == self.Value then return end
+		self.Value = v
+		draw(true)
+		Eclipse:_refreshSpine()
+		if not silent then self:_fire(v) end
+	end
+	function el:Serialize() return self.Value end
+	function el:Deserialize(v) self:Set(v == true) end
+
+	function el:AddKeybind(kflag, kopts)
+		kopts = kopts or {}
+		local kb = setmetatable({
+			Kind = "Keybind", Flag = kflag, Root = self.Root, Section = self.Section, Opts = kopts,
+			Listeners = {}, Config = kopts.Config ~= false and kflag ~= nil,
+		}, Element)
+		setupKeybind(kb, self.Root, -52)
+		register(kb)
+		self.Keybind = kb
+		self.Alt = function() kb:StartBinding() end
+		self.Cycle = function() kb:CycleMode() end
+		return self
+	end
+
+	el.Activate = function() el:Set(not el.Value) end
+	click.MouseButton1Click:Connect(el.Activate)
+
+	register(el)
+	if opts.FireDefault then el:_fire(el.Value) end
+	return el
+end
+
+----------------------------------------------------------------------
+-- Slider
+----------------------------------------------------------------------
+function Section:AddSlider(flag, opts)
+	opts = opts or {}
+	local min, max = opts.Min or 0, opts.Max or 100
+	local inc = opts.Increment or 1
+	local dec = decimalsOf(inc)
+	local suffix = opts.Suffix or ""
+
+	local el = self:_base("Slider", flag, opts, 54)
+	el.Value = math.clamp(roundTo(opts.Default or min, inc), min, max)
+
+	local name = text(el.Root, opts.Name or flag or "slider", 16, "dim")
+	name.Size = UDim2.new(0.6, 0, 0, 30)
+	local value = text(el.Root, "", 16, "bone", nil, Enum.TextXAlignment.Right)
+	value.Size = UDim2.new(0.4, 0, 0, 30)
+	value.AnchorPoint = Vector2.new(1, 0)
+	value.Position = UDim2.fromScale(1, 0)
+
+	local track = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 2), Position = UDim2.fromOffset(0, 40), BorderSizePixel = 0,
+	}, el.Root)
+	skin(track, "BackgroundColor3", "line")
+	local fill = new("Frame", { Size = UDim2.fromScale(0, 1), BorderSizePixel = 0 }, track)
+	skin(fill, "BackgroundColor3", "glow")
+	local bead = new("Frame", {
+		Size = UDim2.fromOffset(10, 10), AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0, 0.5), BorderSizePixel = 0, ZIndex = 2,
+	}, track)
+	skin(bead, "BackgroundColor3", "bone")
+	corner(bead, UDim.new(1, 0))
+
+	local function draw(animate)
+		local a = (el.Value - min) / math.max(max - min, 1e-9)
+		apply(fill, { Size = UDim2.fromScale(a, 1) }, animate, 0.12)
+		apply(bead, { Position = UDim2.fromScale(a, 0.5) }, animate, 0.12)
+		value.Text = string.format("%." .. dec .. "f", el.Value) .. suffix
+	end
+	el._redraw = function() draw(false) end
+	draw(false)
+
+	function el:Get() return self.Value end
+	function el:Set(v, silent)
+		v = math.clamp(roundTo(tonumber(v) or min, inc), min, max)
+		if v == self.Value then return end
+		self.Value = v
+		draw(true)
+		if not silent then self:_fire(v) end
+	end
+	function el:Serialize() return self.Value end
+	function el:Deserialize(v) self:Set(v) end
+
+	local hit = new("TextButton", {
+		Size = UDim2.new(1, 0, 0, 26), Position = UDim2.fromOffset(0, 28),
+		BackgroundTransparency = 1, Text = "",
+	}, el.Root)
+
+	local function fromX(x)
+		local a = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+		el:Set(min + (max - min) * a)
+	end
+
+	hit.InputBegan:Connect(function(input)
+		local t = input.UserInputType
+		if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+		fromX(input.Position.X)
+		local moveConn, endConn
+		local function stop()
+			if moveConn then moveConn:Disconnect() end
+			if endConn then endConn:Disconnect() end
+		end
+		moveConn = UserInputService.InputChanged:Connect(function(i)
+			if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+				fromX(i.Position.X)
+			end
+		end)
+		endConn = UserInputService.InputEnded:Connect(function(i)
+			if i == input or i.UserInputType == Enum.UserInputType.MouseButton1 then stop() end
+		end)
+	end)
+
+	local step = math.max(inc, roundTo((max - min) / 50, inc))
+	el.Adjust = function(dir) el:Set(el.Value + dir * step) end
+
+	register(el)
+	if opts.FireDefault then el:_fire(el.Value) end
+	return el
+end
+
+----------------------------------------------------------------------
+-- Dropdown (inline accordion, single or multi select)
+----------------------------------------------------------------------
+function Section:AddDropdown(flag, opts)
+	opts = opts or {}
+	local ROW, OPT = 36, 28
+	local multi = opts.Multi == true
+	local maxVisible = opts.MaxVisible or 5
+	local options = opts.Options or {}
+
+	local el = self:_base("Dropdown", flag, opts, ROW)
+	el.Root.ClipsDescendants = true
+	el._hi.Size = UDim2.new(1, 0, 0, ROW - 2)
+	el._hi.Position = UDim2.fromOffset(0, 1)
+	el.Multi = multi
+
+	if multi then
+		el.Value = {}
+		for _, v in ipairs(type(opts.Default) == "table" and opts.Default or {}) do el.Value[v] = true end
+	else
+		el.Value = opts.Default
+	end
+
+	local name = text(el.Root, opts.Name or flag or "dropdown", 16, "dim")
+	name.Size = UDim2.new(0.5, 0, 0, ROW)
+	local summary = text(el.Root, "", 15, "bone", nil, Enum.TextXAlignment.Right)
+	summary.Size = UDim2.new(0.5, -24, 0, ROW)
+	summary.AnchorPoint = Vector2.new(1, 0)
+	summary.Position = UDim2.new(1, -20, 0, 0)
+
+	-- plus sign that opens into a minus: two hairlines
+	local mark = new("Frame", {
+		Size = UDim2.fromOffset(10, 10), AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -4, 0, ROW / 2), BackgroundTransparency = 1,
+	}, el.Root)
+	local barH = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 2), AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5), BorderSizePixel = 0,
+	}, mark)
+	skin(barH, "BackgroundColor3", "dim")
+	local barV = new("Frame", {
+		Size = UDim2.new(0, 2, 1, 0), AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5), BorderSizePixel = 0,
+	}, mark)
+	skin(barV, "BackgroundColor3", "dim")
+
+	local head = new("TextButton", {
+		Size = UDim2.new(1, 0, 0, ROW), BackgroundTransparency = 1, Text = "",
+	}, el.Root)
+
+	local list = new("ScrollingFrame", {
+		Position = UDim2.fromOffset(0, ROW), BackgroundTransparency = 1, BorderSizePixel = 0,
+		ScrollBarThickness = 2, CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
+	}, el.Root)
+	skin(list, "ScrollBarImageColor3", "glow")
+	new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, list)
+
+	local buttons = {}
+	local open, cursor = false, 1
+
+	local function selected(n)
+		if multi then return el.Value[n] == true end
+		return el.Value == n
+	end
+
+	local function listHeight() return math.min(#options, maxVisible) * OPT end
+
+	local function paint()
+		for i, b in ipairs(buttons) do
+			local on = selected(b.name)
+			b.label.TextColor3 = on and Eclipse.Theme.bone or Eclipse.Theme.dim
+			b.bead.BackgroundTransparency = on and 0 or 1
+			local focused = open and Eclipse.PadMode and Eclipse.NavLock and i == cursor
+			b.btn.BackgroundTransparency = focused and 0.9 or 1
+		end
+		if multi then
+			local n = 0
+			for _ in pairs(el.Value) do n += 1 end
+			summary.Text = n == 0 and "none" or (n == 1 and el:Get()[1] or (n .. " selected"))
+		else
+			summary.Text = el.Value or "none"
+		end
+	end
+
+	local function rebuild()
+		for _, b in ipairs(buttons) do b.btn:Destroy() end
+		buttons = {}
+		for i, optName in ipairs(options) do
+			local btn = new("TextButton", {
+				Size = UDim2.new(1, -4, 0, OPT), BackgroundTransparency = 1, Text = "", LayoutOrder = i,
+			}, list)
+			skin(btn, "BackgroundColor3", "glow")
+			corner(btn, UDim.new(0, 4))
+			local bead = new("Frame", {
+				Size = UDim2.fromOffset(5, 5), AnchorPoint = Vector2.new(0, 0.5),
+				Position = UDim2.new(0, 6, 0.5, 0), BorderSizePixel = 0, BackgroundTransparency = 1,
+			}, btn)
+			skin(bead, "BackgroundColor3", "glow")
+			corner(bead, UDim.new(1, 0))
+			local lbl = text(btn, tostring(optName), 15, "dim")
+			lbl.Size = UDim2.new(1, -24, 1, 0)
+			lbl.Position = UDim2.fromOffset(20, 0)
+			table.insert(buttons, { btn = btn, label = lbl, bead = bead, name = optName })
+			btn.MouseButton1Click:Connect(function() el._choose(optName) end)
+		end
+		list.Size = UDim2.new(1, 0, 0, listHeight())
+		paint()
+	end
+
+	function el:Get()
+		if not multi then return self.Value end
+		local out = {}
+		for _, o in ipairs(options) do if self.Value[o] then table.insert(out, o) end end
+		return out
+	end
+
+	local lock -- controller handlers while open
+	local function setOpen(v)
+		open = v
+		list.Visible = true
+		tween(el.Root, 0.3, { Size = UDim2.new(1, 0, 0, ROW + (v and listHeight() + 6 or 0)) })
+		tween(barV, 0.3, { BackgroundTransparency = v and 1 or 0 })
+		if v then
+			Eclipse.NavLock = lock
+			for i, o in ipairs(options) do
+				if selected(o) then
+					cursor = i
+					break
+				end
+			end
+		elseif Eclipse.NavLock == lock then
+			Eclipse.NavLock = nil
+		end
+		paint()
+		if not v then
+			task.delay(0.3, function() if not open then list.Visible = false end end)
+		end
+	end
+
+	function el._choose(optName)
+		if optName == nil then return end
+		if multi then
+			el.Value[optName] = (not el.Value[optName]) or nil
+		else
+			el.Value = optName
+			setOpen(false)
+		end
+		paint()
+		el:_fire(el:Get())
+	end
+
+	local function moveCursor(d)
+		cursor = math.clamp(cursor + d, 1, math.max(#options, 1))
+		paint()
+		local b = buttons[cursor]
+		if b then
+			local y = (cursor - 1) * OPT
+			if y < list.CanvasPosition.Y then list.CanvasPosition = Vector2.new(0, y)
+			elseif y + OPT > list.CanvasPosition.Y + list.AbsoluteSize.Y then
+				list.CanvasPosition = Vector2.new(0, y + OPT - list.AbsoluteSize.Y)
+			end
+		end
+	end
+
+	lock = {
+		Up = function() moveCursor(-1) end,
+		Down = function() moveCursor(1) end,
+		Accept = function() el._choose(options[cursor]) end,
+		Back = function() setOpen(false) end,
+	}
+
+	function el:Set(v, silent)
+		local before = self:Get()
+		if multi then
+			self.Value = {}
+			for _, o in ipairs(type(v) == "table" and v or {}) do
+				if table.find(options, o) then self.Value[o] = true end
+			end
+		else
+			self.Value = (v == nil or table.find(options, v)) and v or self.Value
+		end
+		paint()
+		if not silent and not sameValue(before, self:Get()) then self:_fire(self:Get()) end
+	end
+
+	function el:SetOptions(newOptions, keep)
+		options = newOptions
+		if not keep then
+			if multi then self.Value = {} else self.Value = nil end
+		elseif not multi and self.Value and not table.find(options, self.Value) then
+			self.Value = nil
+		end
+		rebuild()
+		if open then tween(el.Root, 0.2, { Size = UDim2.new(1, 0, 0, ROW + listHeight() + 6) }) end
+		if self.Flag then Eclipse.Flags[self.Flag] = self:Get() end
+	end
+
+	function el:Serialize() return self:Get() end
+	function el:Deserialize(v) self:Set(v) end
+
+	el._redraw = paint
+	el.Activate = function() setOpen(not open) end
+	head.MouseButton1Click:Connect(el.Activate)
+
+	rebuild()
+	register(el)
+	if opts.FireDefault then el:_fire(el:Get()) end
+	return el
+end
+
+----------------------------------------------------------------------
+-- Keybind row
+----------------------------------------------------------------------
+function Section:AddKeybind(flag, opts)
+	opts = opts or {}
+	local el = self:_base("Keybind", flag, opts, 34)
+	local name = text(el.Root, opts.Name or flag or "keybind", 16, "dim")
+	name.Size = UDim2.new(1, -140, 1, 0)
+	setupKeybind(el, el.Root, -2)
+	el.Activate = function() el:StartBinding() end
+	el.Cycle = function() el:CycleMode() end
+	register(el)
+	return el
+end
+
+----------------------------------------------------------------------
+-- Button
+----------------------------------------------------------------------
+function Section:AddButton(opts)
+	opts = opts or {}
+	local el = self:_base("Button", nil, opts, 38)
+	local btn = new("TextButton", {
+		Size = UDim2.new(1, 0, 1, -6), Position = UDim2.fromOffset(0, 3), BackgroundTransparency = 1,
+		Text = opts.Name or "button", TextSize = 15, Font = Enum.Font.Jura,
+	}, el.Root)
+	skin(btn, "TextColor3", "bone")
+	corner(btn, UDim.new(0, 4))
+	local s = stroke(btn, "line", 1)
+
+	function el:Get() return nil end
+	el.Activate = function()
+		s.Color = Eclipse.Theme.glow
+		tween(s, 0.5, { Color = Eclipse.Theme.line })
+		el:_fire()
+	end
+	el.SetText = function(_, t) btn.Text = t end
+	btn.MouseButton1Click:Connect(el.Activate)
+	register(el)
+	return el
+end
+
+----------------------------------------------------------------------
+-- Textbox
+----------------------------------------------------------------------
+function Section:AddTextbox(flag, opts)
+	opts = opts or {}
+	local el = self:_base("Textbox", flag, opts, 58)
+	el.Value = opts.Default or ""
+
+	local name = text(el.Root, opts.Name or flag or "textbox", 16, "dim")
+	name.Size = UDim2.new(1, 0, 0, 28)
+
+	local box = new("TextBox", {
+		Size = UDim2.new(1, 0, 0, 24), Position = UDim2.fromOffset(0, 28), BackgroundTransparency = 1,
+		Text = el.Value, PlaceholderText = opts.Placeholder or "type here", TextSize = 15,
+		Font = Enum.Font.Jura, TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false,
+		ClipsDescendants = true,
+	}, el.Root)
+	skin(box, "TextColor3", "bone")
+	skin(box, "PlaceholderColor3", "dim")
+	local line = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, 0), BorderSizePixel = 0,
+	}, box)
+	skin(line, "BackgroundColor3", "line")
+
+	function el:Get() return self.Value end
+	function el:Set(v, silent)
+		v = tostring(v or "")
+		local changed = v ~= self.Value
+		self.Value = v
+		box.Text = v
+		if changed and not silent then self:_fire(v) end
+	end
+	function el:Serialize() return self.Value end
+	function el:Deserialize(v) self:Set(v) end
+
+	box.Focused:Connect(function() tween(line, 0.2, { BackgroundColor3 = Eclipse.Theme.glow }) end)
+	box.FocusLost:Connect(function(enter)
+		tween(line, 0.2, { BackgroundColor3 = Eclipse.Theme.line })
+		el.Value = box.Text
+		el:_fire(box.Text, enter)
+	end)
+	el.Activate = function() box:CaptureFocus() end
+	el.Box = box
+
+	register(el)
+	return el
+end
+
+----------------------------------------------------------------------
+-- Label + divider
+----------------------------------------------------------------------
+function Section:AddLabel(str, opts)
+	opts = opts or {}
+	opts.Focusable = false
+	local el = self:_base("Label", nil, opts, 0)
+	el.Root.AutomaticSize = Enum.AutomaticSize.Y
+	el.Root.Size = UDim2.new(1, 0, 0, 0)
+	local l = text(el.Root, str, 14, opts.Bright and "bone" or "dim")
+	l.Size = UDim2.new(1, 0, 0, 0)
+	l.AutomaticSize = Enum.AutomaticSize.Y
+	l.TextWrapped = true
+	l.TextTruncate = Enum.TextTruncate.None
+	padding(l, 0, 4, 0, 4)
+	function el:Get() return l.Text end
+	function el:Set(t) l.Text = t end
+	register(el)
+	return el
+end
+
+function Section:AddDivider()
+	local el = self:_base("Divider", nil, { Focusable = false }, 12)
+	local line = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 1), Position = UDim2.fromScale(0, 0.5), BorderSizePixel = 0,
+	}, el.Root)
+	skin(line, "BackgroundColor3", "line")
+	function el:Get() return nil end
+	register(el)
+	return el
+end
+
+----------------------------------------------------------------------
+-- Tab
+----------------------------------------------------------------------
+local Tab = {}
+Tab.__index = Tab
+
+function Tab:AddSection(name, side)
+	local col
+	if side == "left" then col = 1
+	elseif side == "right" then col = 2
+	else col = (#self.Sections % 2) + 1 end
+
+	local frame = new("Frame", {
+		Name = name, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		BorderSizePixel = 0, LayoutOrder = #self.Sections + 1,
+	}, col == 1 and self.Left or self.Right)
+	skin(frame, "BackgroundColor3", "raise")
+	corner(frame, UDim.new(0, 6))
+	stroke(frame, "line", 1)
+	padding(frame, 12, 8, 12, 12)
+	new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, frame)
+
+	local title = text(frame, name, 13, "dim")
+	title.Size = UDim2.new(1, 0, 0, 26)
+	title.LayoutOrder = 0
+
+	local section = setmetatable({ Tab = self, Body = frame, Column = col, _o = 0 }, Section)
+	table.insert(self.Sections, section)
+	return section
+end
+
+-- focusable elements in reading order: left column top-down, then right column
+function Tab:_focusList()
+	local out = {}
+	for _, el in ipairs(self.Focusables) do
+		if el.Root.Parent and el.Root.Visible and el.Root.AbsoluteSize.Y > 0 then
+			table.insert(out, el)
+		end
+	end
+	table.sort(out, function(a, b)
+		if a.Column ~= b.Column then return a.Column < b.Column end
+		return a.Root.AbsolutePosition.Y < b.Root.AbsolutePosition.Y
+	end)
+	return out
+end
+
+----------------------------------------------------------------------
+-- Window
+----------------------------------------------------------------------
+local Window = {}
+Window.__index = Window
+
+local BTN_H, BTN_GAP, RAIL_TOP, RAIL_W, HEAD_H, FOOT_H = 34, 2, 12, 140, 52, 26
+
+local DIRS = {
+	[Enum.KeyCode.DPadUp] = "Up", [Enum.KeyCode.DPadDown] = "Down",
+	[Enum.KeyCode.DPadLeft] = "Left", [Enum.KeyCode.DPadRight] = "Right",
+}
+local PAD_BUTTONS = {
+	[Enum.KeyCode.ButtonA] = true, [Enum.KeyCode.ButtonB] = true, [Enum.KeyCode.ButtonX] = true,
+	[Enum.KeyCode.ButtonY] = true, [Enum.KeyCode.ButtonL1] = true, [Enum.KeyCode.ButtonR1] = true,
+}
+local SINK_KEYS = {
+	Enum.KeyCode.ButtonA, Enum.KeyCode.ButtonB, Enum.KeyCode.ButtonX, Enum.KeyCode.ButtonY,
+	Enum.KeyCode.ButtonL1, Enum.KeyCode.ButtonR1, Enum.KeyCode.DPadUp, Enum.KeyCode.DPadDown,
+	Enum.KeyCode.DPadLeft, Enum.KeyCode.DPadRight, Enum.KeyCode.Thumbstick1,
+}
+
+local held = {} -- controller direction repeat: key -> { dir, t, last }
+
+function Eclipse:CreateWindow(cfg)
+	cfg = cfg or {}
+	self:_init()
+	local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+	local oldGui = playerGui:FindFirstChild("Eclipse")
+	if oldGui then oldGui:Destroy() end
+
+	local W, H = cfg.Width or 620, cfg.Height or 440
+	local win = setmetatable({
+		Tabs = {}, Open = false, Focused = nil, CurrentTab = nil, UserScale = 1,
+		MenuKey = cfg.MenuKey or Enum.KeyCode.RightShift,
+	}, Window)
+
+	local gui = new("ScreenGui", {
+		Name = "Eclipse", ResetOnSpawn = false, IgnoreGuiInset = true,
+		DisplayOrder = 100, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	}, playerGui)
+	win.Gui = gui
+
+	-- notification stack
+	local holder = new("Frame", {
+		Size = UDim2.new(0, 260, 1, -40), AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -20, 0, 20), BackgroundTransparency = 1,
+	}, gui)
+	new("UIListLayout", {
+		Padding = UDim.new(0, 8), HorizontalAlignment = Enum.HorizontalAlignment.Right,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, holder)
+	Eclipse._notifHolder = holder
+
+	-- a Modal button frees the mouse when the game locks it (shift lock / first person)
+	win.Modal = new("TextButton", {
+		Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1, Text = "", Modal = true, Visible = false,
+	}, gui)
+
+	----------------------------------------------------------------
+	-- frame
+	----------------------------------------------------------------
+	local frame = new("CanvasGroup", {
+		Name = "Window", Size = UDim2.fromOffset(W, H), AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5), BorderSizePixel = 0, GroupTransparency = 1, Visible = false,
+	}, gui)
+	skin(frame, "BackgroundColor3", "panel")
+	corner(frame, UDim.new(0, 8))
+	stroke(frame, "line", 1)
+	win.Frame = frame
+	win.Scale = new("UIScale", { Scale = 0.94 }, frame)
+
+	win.Spine = new("Frame", {
+		Size = UDim2.new(0, 2, 0, 0), AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 0, 0.5, 0), BorderSizePixel = 0, ZIndex = 10,
+	}, frame)
+	skin(win.Spine, "BackgroundColor3", "glow")
+
+	-- header (drag handle)
+	local header = new("Frame", {
+		Size = UDim2.new(1, 0, 0, HEAD_H), BackgroundTransparency = 1, Active = true,
+	}, frame)
+	local title = text(header, cfg.Title or "eclipse", 14, "bone", Enum.Font.Michroma)
+	title.Size = UDim2.new(0.5, 0, 1, 0)
+	title.Position = UDim2.fromOffset(22, 0)
+	local sub = text(header, cfg.Subtitle or "", 13, "dim", nil, Enum.TextXAlignment.Right)
+	sub.Size = UDim2.new(0.4, 0, 1, 0)
+	sub.AnchorPoint = Vector2.new(1, 0)
+	sub.Position = UDim2.new(1, -20, 0, 0)
+	local rule = new("Frame", {
+		Size = UDim2.new(1, -40, 0, 1), Position = UDim2.new(0, 20, 1, -1), BorderSizePixel = 0,
+	}, header)
+	skin(rule, "BackgroundColor3", "line")
+
+	header.InputBegan:Connect(function(input)
+		local t = input.UserInputType
+		if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+		local startPos, startInput = frame.Position, input.Position
+		local moveConn, endConn
+		moveConn = UserInputService.InputChanged:Connect(function(i)
+			if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+				local d = i.Position - startInput
+				frame.Position = UDim2.new(
+					startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y
+				)
+			end
+		end)
+		endConn = UserInputService.InputEnded:Connect(function(i)
+			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+				moveConn:Disconnect()
+				endConn:Disconnect()
+			end
+		end)
+	end)
+
+	-- tab rail
+	local rail = new("Frame", {
+		Size = UDim2.new(0, RAIL_W, 1, -HEAD_H - FOOT_H), Position = UDim2.fromOffset(0, HEAD_H),
+		BackgroundTransparency = 1,
+	}, frame)
+	local railLine = new("Frame", {
+		Size = UDim2.new(0, 1, 1, -16), Position = UDim2.new(1, 0, 0, 8), BorderSizePixel = 0,
+	}, rail)
+	skin(railLine, "BackgroundColor3", "line")
+	win.TabList = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 }, rail)
+	padding(win.TabList, 8, RAIL_TOP, 8, 0)
+	new("UIListLayout", { Padding = UDim.new(0, BTN_GAP), SortOrder = Enum.SortOrder.LayoutOrder }, win.TabList)
+	win.Indicator = new("Frame", {
+		Size = UDim2.fromOffset(2, 18), Position = UDim2.fromOffset(2, RAIL_TOP + (BTN_H - 18) / 2),
+		BorderSizePixel = 0, ZIndex = 3,
+	}, rail)
+	skin(win.Indicator, "BackgroundColor3", "glow")
+
+	win.Pages = new("Frame", {
+		Size = UDim2.new(1, -RAIL_W, 1, -HEAD_H - FOOT_H), Position = UDim2.fromOffset(RAIL_W, HEAD_H),
+		BackgroundTransparency = 1, ClipsDescendants = true,
+	}, frame)
+
+	win.Footer = text(frame, "", 12, "dim", nil, Enum.TextXAlignment.Right)
+	win.Footer.Size = UDim2.new(1, -RAIL_W - 20, 0, FOOT_H)
+	win.Footer.AnchorPoint = Vector2.new(1, 1)
+	win.Footer.Position = UDim2.new(1, -16, 1, 0)
+
+	----------------------------------------------------------------
+	-- orb launcher
+	----------------------------------------------------------------
+	if cfg.Orb ~= false then
+		local orb = new("TextButton", {
+			Size = UDim2.fromOffset(52, 52), AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 24, 0.5, 0), Text = "", ClipsDescendants = true,
+		}, gui)
+		skin(orb, "BackgroundColor3", "ink")
+		corner(orb, UDim.new(1, 0))
+		win.OrbStroke = stroke(orb, "line", 1)
+		local moon = new("Frame", {
+			Size = UDim2.fromOffset(22, 22), AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5), BorderSizePixel = 0,
+		}, orb)
+		skin(moon, "BackgroundColor3", "bone")
+		corner(moon, UDim.new(1, 0))
+		win.Shade = new("Frame", {
+			Size = UDim2.fromOffset(22, 22), AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, 6, 0.5, -2), BorderSizePixel = 0, ZIndex = 2,
+		}, orb)
+		skin(win.Shade, "BackgroundColor3", "ink")
+		corner(win.Shade, UDim.new(1, 0))
+		orb.MouseButton1Click:Connect(function() win:Toggle() end)
+		orb.MouseEnter:Connect(function()
+			if not win.Open then tween(win.OrbStroke, 0.2, { Color = Eclipse.Theme.dim }) end
+		end)
+		orb.MouseLeave:Connect(function()
+			if not win.Open then tween(win.OrbStroke, 0.2, { Color = Eclipse.Theme.line }) end
+		end)
+	end
+
+	table.insert(self._windows, win)
+	self.ActiveWindow = win
+	win:_refreshFooter()
+	return win
+end
+
+----------------------------------------------------------------------
+-- Window: open / close / footer / tabs
+----------------------------------------------------------------------
+function Window:_refreshFooter()
+	if Eclipse.PadMode then
+		self.Footer.Text = "A select    X rebind    Y mode    LB RB tabs    B close"
+	else
+		self.Footer.Text = keyDisplay(self.MenuKey) .. " toggles the menu"
+	end
+end
+
+function Window:SetOpen(open)
+	if self.Open == open then return end
+	self.Open = open
+	if open then
+		self.Frame.Visible = true
+		self.Modal.Visible = true
+		tween(self.Frame, 0.35, { GroupTransparency = 0 })
+		tween(self.Scale, 0.45, { Scale = self.UserScale }, Enum.EasingStyle.Back)
+		ContextActionService:BindActionAtPriority("EclipseSink", function()
+			return Enum.ContextActionResult.Sink
+		end, false, 3000, unpack(SINK_KEYS))
+		if Eclipse.PadMode and not self.Focused then self:_moveFocus(1) end
+	else
+		if Eclipse.NavLock and Eclipse.NavLock.Back then Eclipse.NavLock.Back() end
+		Eclipse.NavLock = nil
+		if Eclipse.Binding then Eclipse.Binding:StopBinding() end
+		tween(self.Frame, 0.2, { GroupTransparency = 1 })
+		tween(self.Scale, 0.25, { Scale = self.UserScale * 0.96 })
+		self.Modal.Visible = false
+		ContextActionService:UnbindAction("EclipseSink")
+		task.delay(0.25, function()
+			if not self.Open then self.Frame.Visible = false end
+		end)
+	end
+	if self.Shade then
+		tween(self.Shade, 0.5, { Position = UDim2.new(0.5, open and 15 or 6, 0.5, -2) })
+		tween(self.OrbStroke, 0.3, { Color = open and Eclipse.Theme.glow or Eclipse.Theme.line })
+	end
+end
+
+function Window:Toggle() self:SetOpen(not self.Open) end
+
+function Window:SetScale(s)
+	self.UserScale = s
+	if self.Open then tween(self.Scale, 0.2, { Scale = s }) end
+end
+
+function Window:_styleTabs(animate)
+	for i, t in ipairs(self.Tabs) do
+		local on = t == self.CurrentTab
+		apply(t.Button, { TextColor3 = on and Eclipse.Theme.bone or Eclipse.Theme.dim }, animate)
+		if on then
+			apply(self.Indicator, {
+				Position = UDim2.fromOffset(2, RAIL_TOP + (i - 1) * (BTN_H + BTN_GAP) + (BTN_H - 18) / 2),
+			}, animate, 0.35)
+		end
+	end
+end
+
+function Window:SelectTab(tab)
+	if self.CurrentTab == tab then return end
+	self:_setFocus(nil)
+	self.CurrentTab = tab
+	for _, t in ipairs(self.Tabs) do t.Page.Visible = t == tab end
+	self:_styleTabs(true)
+	if Eclipse.PadMode and self.Open then self:_moveFocus(1) end
+end
+
+function Window:AddTab(name)
+	local btn = new("TextButton", {
+		Size = UDim2.new(1, 0, 0, BTN_H), BackgroundTransparency = 1, Text = name,
+		TextSize = 16, Font = Enum.Font.Jura, TextXAlignment = Enum.TextXAlignment.Left,
+		LayoutOrder = #self.Tabs + 1,
+	}, self.TabList)
+	skin(btn, "TextColor3", "dim")
+	padding(btn, 16, 0, 0, 0)
+
+	local page = new("ScrollingFrame", {
+		Name = name, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+		ScrollBarThickness = 2, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		Visible = false,
+	}, self.Pages)
+	skin(page, "ScrollBarImageColor3", "dim")
+	padding(page, 14, 14, 16, 14)
+
+	local cols = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+	}, page)
+	new("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 12),
+		SortOrder = Enum.SortOrder.LayoutOrder, VerticalAlignment = Enum.VerticalAlignment.Top,
+	}, cols)
+	local function column(order)
+		local c = new("Frame", {
+			Size = UDim2.new(0.5, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1, LayoutOrder = order,
+		}, cols)
+		new("UIListLayout", { Padding = UDim.new(0, 12), SortOrder = Enum.SortOrder.LayoutOrder }, c)
+		return c
+	end
+
+	local tab = setmetatable({
+		Name = name, Window = self, Button = btn, Page = page,
+		Left = column(1), Right = column(2), Sections = {}, Focusables = {},
+	}, Tab)
+	table.insert(self.Tabs, tab)
+	btn.MouseButton1Click:Connect(function() self:SelectTab(tab) end)
+	if not self.CurrentTab then self:SelectTab(tab) end
+	table.insert(Eclipse._redraws, function() self:_styleTabs(false) end)
+	return tab
+end
+
+function Window:_cycleTab(step)
+	local i = table.find(self.Tabs, self.CurrentTab) or 1
+	local target = self.Tabs[math.clamp(i + step, 1, #self.Tabs)]
+	if target then self:SelectTab(target) end
+end
+
+----------------------------------------------------------------------
+-- Window: controller focus + navigation
+----------------------------------------------------------------------
+function Window:_scrollTo(el)
+	local page = self.CurrentTab and self.CurrentTab.Page
+	if not page then return end
+	local top = el.Root.AbsolutePosition.Y - page.AbsolutePosition.Y + page.CanvasPosition.Y
+	local h, view, y = el.Root.AbsoluteSize.Y, page.AbsoluteSize.Y, page.CanvasPosition.Y
+	if top < y + 14 then y = top - 14
+	elseif top + h > y + view - 14 then y = top + h - view + 14 end
+	tween(page, 0.2, { CanvasPosition = Vector2.new(0, math.max(y, 0)) })
+end
+
+function Window:_setFocus(el)
+	if self.Focused then self.Focused:SetFocused(false) end
+	self.Focused = el
+	if el then
+		el:SetFocused(Eclipse.PadMode)
+		self:_scrollTo(el)
+	end
+end
+
+function Window:_moveFocus(step)
+	local list = self.CurrentTab and self.CurrentTab:_focusList() or {}
+	if #list == 0 then return end
+	local idx = table.find(list, self.Focused)
+	if not idx then idx = step > 0 and 0 or #list + 1 end
+	self:_setFocus(list[math.clamp(idx + step, 1, #list)])
+end
+
+function Window:_onPadMode()
+	if self.Focused then self.Focused:SetFocused(Eclipse.PadMode) end
+	self:_refreshFooter()
+	for _, redraw in ipairs(Eclipse._redraws) do pcall(redraw) end -- repaints dropdown cursors
+	if Eclipse.PadMode and self.Open and not self.Focused then self:_moveFocus(1) end
+end
+
+function Window:_navStep(dir)
+	Eclipse:_setPadMode(true)
+	local lock = Eclipse.NavLock
+	if lock then
+		if lock[dir] then lock[dir]() end
+	elseif dir == "Up" or dir == "Down" then
+		self:_moveFocus(dir == "Down" and 1 or -1)
+	elseif self.Focused and self.Focused.Adjust then
+		self.Focused.Adjust(dir == "Right" and 1 or -1)
+	end
+end
+
+function Window:_navPress(key, dir)
+	self:_navStep(dir)
+	held[key] = { dir = dir, t = os.clock(), last = os.clock() }
+end
+
+function Window:_padButton(kc)
+	Eclipse:_setPadMode(true)
+	local lock, f = Eclipse.NavLock, self.Focused
+	if kc == Enum.KeyCode.ButtonA then
+		if lock then lock.Accept() elseif f and f.Activate then f.Activate() end
+	elseif kc == Enum.KeyCode.ButtonB then
+		if lock then lock.Back() else self:SetOpen(false) end
+	elseif lock then
+		return
+	elseif kc == Enum.KeyCode.ButtonX then
+		if f and f.Alt then f.Alt() end
+	elseif kc == Enum.KeyCode.ButtonY then
+		if f and f.Cycle then f.Cycle() end
+	elseif kc == Enum.KeyCode.ButtonL1 then self:_cycleTab(-1)
+	elseif kc == Enum.KeyCode.ButtonR1 then self:_cycleTab(1) end
+end
+
+-- returns true when the input was consumed by the menu
+function Window:_handleInput(input, processed)
+	local kc = input.KeyCode
+	if input.UserInputType == Enum.UserInputType.Keyboard and kc == self.MenuKey and not processed then
+		self:Toggle()
+		return true
+	end
+	if kc == Enum.KeyCode.ButtonSelect then
+		Eclipse:_setPadMode(true)
+		self:Toggle()
+		return true
+	end
+	if not self.Open or not isGamepadInput(input) then return false end
+	local dir = DIRS[kc]
+	if dir then
+		self:_navPress("dpad" .. dir, dir)
+		return true
+	end
+	if PAD_BUTTONS[kc] then
+		self:_padButton(kc)
+		return true
+	end
+	return false
+end
+
+function Eclipse:_setPadMode(on)
+	if self.PadMode == on then return end
+	self.PadMode = on
+	for _, win in ipairs(self._windows) do win:_onPadMode() end
+end
+
+function Window:Notify(title, body, duration) Eclipse:Notify(title, body, duration) end
+function Window:Destroy() Eclipse:Unload() end
+
+----------------------------------------------------------------------
+-- Global input wiring (installed once, removed by Unload)
+----------------------------------------------------------------------
+function Eclipse:_init()
+	if self._inited then return end
+	self._inited = true
+
+	connect(UserInputService.InputBegan, function(input, processed)
+		-- 1. a keybind is waiting for a key
+		local kb = Eclipse.Binding
+		if kb then
+			local t, key = input.UserInputType, nil
+			if t == Enum.UserInputType.Keyboard or isGamepadInput(input) then key = input.KeyCode
+			elseif t == Enum.UserInputType.MouseButton2 or t == Enum.UserInputType.MouseButton3 then key = t
+			else return end
+			if key == Enum.KeyCode.Unknown then return end
+			if key == Enum.KeyCode.Escape or key == Enum.KeyCode.ButtonB then
+				-- cancel, keep the old key
+			elseif key == Enum.KeyCode.Backspace or key == Enum.KeyCode.Delete then
+				kb:SetKey(nil)
+			else
+				kb:SetKey(key)
+			end
+			kb:StopBinding()
+			return
+		end
+
+		-- 2. menu key + controller navigation
+		local win = Eclipse.ActiveWindow
+		if win and not UserInputService:GetFocusedTextBox() then
+			if win:_handleInput(input, processed) then return end
+		end
+		if processed then return end
+
+		-- 3. gameplay keybinds (pad keys are ignored while the menu is open, they navigate it)
+		local menuOpen = win and win.Open
+		for _, k in ipairs(Eclipse._keybinds) do
+			if k.Key and inputMatches(k, input) and not (menuOpen and isPadKey(k.Key)) then
+				if k.Mode == "Toggle" then k:SetState(not k.State)
+				elseif k.Mode == "Hold" then k:SetState(true)
+				elseif k.Mode == "Press" then k:_fire(true) end
+			end
+		end
+	end)
+
+	connect(UserInputService.InputEnded, function(input)
+		local dir = DIRS[input.KeyCode]
+		if dir then held["dpad" .. dir] = nil end
+		for _, k in ipairs(Eclipse._keybinds) do
+			if k.Mode == "Hold" and k.Key and inputMatches(k, input) then k:SetState(false) end
+		end
+	end)
+
+	-- left stick acts as a d-pad
+	local stickDir
+	connect(UserInputService.InputChanged, function(input)
+		if input.KeyCode ~= Enum.KeyCode.Thumbstick1 then return end
+		local win = Eclipse.ActiveWindow
+		local d
+		if win and win.Open and not UserInputService:GetFocusedTextBox() then
+			local p = input.Position
+			if math.abs(p.Y) > 0.6 and math.abs(p.Y) >= math.abs(p.X) then d = p.Y > 0 and "Up" or "Down"
+			elseif math.abs(p.X) > 0.6 then d = p.X > 0 and "Right" or "Left" end
+		end
+		if d ~= stickDir then
+			held["stick" .. tostring(stickDir)] = nil
+			stickDir = d
+			if d then win:_navPress("stick" .. d, d) end
+		end
+	end)
+
+	-- hold-to-repeat for d-pad / stick
+	connect(RunService.Heartbeat, function()
+		local now = os.clock()
+		local win = Eclipse.ActiveWindow
+		for _, h in pairs(held) do
+			if win and win.Open and now - h.t > 0.35 and now - h.last > 0.075 then
+				h.last = now
+				win:_navStep(h.dir)
+			end
+		end
+	end)
+
+	local function onLastInput()
+		local n = UserInputService:GetLastInputType().Name
+		if n:match("^Gamepad%d") then Eclipse:_setPadMode(true)
+		elseif n == "Keyboard" or n:match("^Mouse") or n == "Touch" then Eclipse:_setPadMode(false) end
+	end
+	connect(UserInputService.LastInputTypeChanged, onLastInput)
+end
+
+function Eclipse:Unload()
+	for _, c in ipairs(self._conns) do c:Disconnect() end
+	table.clear(self._conns)
+	ContextActionService:UnbindAction("EclipseSink")
+	for _, win in ipairs(self._windows) do win.Gui:Destroy() end
+	table.clear(self._windows)
+	table.clear(self._keybinds)
+	table.clear(self._redraws)
+	table.clear(self._themed)
+	table.clear(held)
+	table.clear(self.Options)
+	table.clear(self.Flags)
+	self.ActiveWindow, self.Binding, self.NavLock, self._notifHolder = nil, nil, nil, nil
+	self._inited = false
+end
+
+----------------------------------------------------------------------
+-- Settings tab: menu options + config manager
+----------------------------------------------------------------------
+local ACCENTS = {
+	rose = Color3.fromRGB(255, 138, 168), ice = Color3.fromRGB(130, 200, 255),
+	amber = Color3.fromRGB(255, 196, 120), mint = Color3.fromRGB(140, 235, 190),
+	violet = Color3.fromRGB(184, 150, 255),
+}
+
+function Window:AddSettingsTab()
+	local tab = self:AddTab("settings")
+
+	local menu = tab:AddSection("menu", "left")
+	menu:AddKeybind("eclipse_menu_key", { Name = "menu key", Default = self.MenuKey, Mode = "Press" })
+		:OnKeyChanged(function(k)
+			if k and k.EnumType == Enum.KeyCode then
+				self.MenuKey = k
+				self:_refreshFooter()
+			end
+		end)
+	menu:AddToggle("eclipse_notifications", {
+		Name = "notifications", Default = true, Spine = false,
+		Callback = function(v) Eclipse.NotificationsEnabled = v end,
+	})
+	menu:AddSlider("eclipse_scale", {
+		Name = "ui scale", Min = 70, Max = 130, Default = 100, Increment = 5, Suffix = "%",
+		Callback = function(v) self:SetScale(v / 100) end,
+	})
+	local accentNames = {}
+	for n in pairs(ACCENTS) do table.insert(accentNames, n) end
+	table.sort(accentNames)
+	menu:AddDropdown("eclipse_accent", {
+		Name = "accent", Options = accentNames, Default = "rose",
+		Callback = function(v) if ACCENTS[v] then Eclipse:SetTheme("glow", ACCENTS[v]) end end,
+	})
+	menu:AddButton({ Name = "unload", Callback = function() Eclipse:Unload() end })
+
+	local cfgSec = tab:AddSection("config", "right")
+	local nameBox = cfgSec:AddTextbox("eclipse_cfg_name", { Name = "new config", Placeholder = "name", Config = false })
+	local list = cfgSec:AddDropdown("eclipse_cfg_list", { Name = "configs", Options = Eclipse:ListConfigs(), Config = false })
+	local auto = cfgSec:AddLabel("autoload: " .. (Eclipse:GetAutoload() or "none"))
+	if not hasFS then cfgSec:AddLabel("no file access here, configs are kept in memory for this session") end
+
+	local function refresh()
+		list:SetOptions(Eclipse:ListConfigs())
+		auto:Set("autoload: " .. (Eclipse:GetAutoload() or "none"))
+	end
+	local function report(ok, info, good)
+		Eclipse:Notify(ok and "config" or "config error", ok and good or tostring(info), 3)
+	end
+
+	cfgSec:AddButton({ Name = "save", Callback = function()
+		local n = nameBox:Get()
+		if n == "" then n = list:Get() or "" end
+		local ok, err = Eclipse:SaveConfig(n)
+		report(ok, err, "saved " .. n)
+		if ok then nameBox:Set("", true) end
+		refresh()
+	end })
+	cfgSec:AddButton({ Name = "load", Callback = function()
+		local n = list:Get()
+		local ok, res = Eclipse:LoadConfig(n)
+		report(ok, res, "loaded " .. tostring(n))
+	end })
+	cfgSec:AddButton({ Name = "delete", Callback = function()
+		local n = list:Get()
+		local ok, err = Eclipse:DeleteConfig(n)
+		report(ok, err, "deleted " .. tostring(n))
+		refresh()
+	end })
+	cfgSec:AddButton({ Name = "set as autoload", Callback = function()
+		local n = list:Get()
+		if not n then
+			report(false, "pick a config first")
+			return
+		end
+		Eclipse:SetAutoload(n)
+		report(true, nil, "autoload set to " .. n)
+		refresh()
+	end })
+	cfgSec:AddDivider()
+	cfgSec:AddButton({ Name = "export to clipboard", Callback = function()
+		local json = Eclipse:Export()
+		if type(setclipboard) == "function" and pcall(setclipboard, json) then
+			report(true, nil, "copied to clipboard")
+		else
+			print("[eclipse] config export:\n" .. json)
+			report(true, nil, "printed to the output window")
+		end
+	end })
+	local importBox = cfgSec:AddTextbox("eclipse_cfg_import", { Name = "import json", Placeholder = "paste here", Config = false })
+	cfgSec:AddButton({ Name = "import", Callback = function()
+		local ok, res = Eclipse:Import(importBox:Get())
+		report(ok, res, "imported " .. tostring(res) .. " options")
+	end })
+	return tab
+end
+
+Eclipse.Element = Element
+Eclipse.Section = Section
+Eclipse.Tab = Tab
+Eclipse.Window = Window
+Eclipse.Util = {
+	new = new, skin = skin, tween = tween, text = text, corner = corner,
+	stroke = stroke, padding = padding, register = register, safe = safe,
+}
+
+return Eclipse
