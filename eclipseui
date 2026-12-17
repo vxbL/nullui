@@ -1,5 +1,5 @@
 --[[
-	ECLIPSE UI LIBRARY  v1.0.0
+	RAIJIN UI LIBRARY  v1.0.0
 	A minimal hairline-style Roblox UI library.
 
 	Features
@@ -7,7 +7,7 @@
 	  - Toggle, Slider, Dropdown (single + multi), Keybind (hold/toggle/always/press),
 	    Button, Textbox, Label, Divider
 	  - Keybind chips can be attached to toggles
-	  - Flags (Eclipse.Flags / Eclipse.Options) + config save / load / delete / autoload / export / import
+	  - Flags (Raijin.Flags / Raijin.Options) + config save / load / delete / autoload / export / import
 	  - Full controller support (d-pad / left stick to move, A select, X rebind, Y mode,
 	    LB / RB tabs, B back, Select toggles the menu)
 	  - Theme tokens that can be changed at runtime (hook point for a color picker)
@@ -15,17 +15,17 @@
 
 	Config storage
 	  If your environment exposes writefile / readfile / isfolder / makefolder / listfiles / delfile
-	  configs are saved to disk under Eclipse.Folder. In plain Roblox Studio there is no file
+	  configs are saved to disk under Raijin.Folder. In plain Roblox Studio there is no file
 	  access, so configs live in memory for the session (Export / Import still work).
 
 	Quick start
-	  local Eclipse = require(path.to.Eclipse)
-	  local Window  = Eclipse:CreateWindow({ Title = "eclipse" })
+	  local Raijin = require(path.to.Raijin)
+	  local Window  = Raijin:CreateWindow({ Title = "raijin" })
 	  local Tab     = Window:AddTab("main")
 	  local Section = Tab:AddSection("example")
 	  Section:AddToggle("my_flag", { Name = "thing", Callback = function(v) print(v) end })
 	  Window:AddSettingsTab()
-	  Eclipse:LoadAutoload()
+	  Raijin:LoadAutoload()
 ]]
 
 local Players = game:GetService("Players")
@@ -34,22 +34,23 @@ local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
 local ContextActionService = game:GetService("ContextActionService")
+local TextService = game:GetService("TextService")
 
 local LocalPlayer = Players.LocalPlayer
 
-local Eclipse = {
+local Raijin = {
 	Version = "1.0.0",
-	Flags = {},    -- Eclipse.Flags.my_flag -> current value
-	Options = {},  -- Eclipse.Options.my_flag -> element object (:Set / :Get / ...)
-	Folder = "eclipse",
+	Flags = {},    -- Raijin.Flags.my_flag -> current value
+	Options = {},  -- Raijin.Options.my_flag -> element object (:Set / :Get / ...)
+	Folder = "raijin",
 	Theme = {
-		ink = Color3.fromRGB(13, 12, 18),
-		panel = Color3.fromRGB(19, 18, 25),
-		raise = Color3.fromRGB(25, 24, 33),
-		line = Color3.fromRGB(50, 48, 63),
-		bone = Color3.fromRGB(233, 228, 218),
-		dim = Color3.fromRGB(122, 118, 136),
-		glow = Color3.fromRGB(255, 138, 168),
+		ink = Color3.fromRGB(9, 9, 9),
+		panel = Color3.fromRGB(15, 15, 14),
+		raise = Color3.fromRGB(22, 21, 19),
+		line = Color3.fromRGB(50, 46, 38),
+		bone = Color3.fromRGB(242, 236, 222),
+		dim = Color3.fromRGB(128, 121, 106),
+		glow = Color3.fromRGB(226, 168, 56),
 	},
 	NotificationsEnabled = true,
 	Binding = nil,     -- keybind element currently waiting for input
@@ -69,13 +70,13 @@ local Eclipse = {
 ----------------------------------------------------------------------
 local function connect(signal, fn)
 	local c = signal:Connect(fn)
-	table.insert(Eclipse._conns, c)
+	table.insert(Raijin._conns, c)
 	return c
 end
 
 local function safe(fn, ...)
 	local ok, err = pcall(fn, ...)
-	if not ok then warn("[eclipse] callback error: " .. tostring(err)) end
+	if not ok then warn("[raijin] callback error: " .. tostring(err)) end
 end
 
 local function new(class, props, parent)
@@ -89,10 +90,10 @@ local function new(class, props, parent)
 	return inst
 end
 
--- binds a property to a theme token so Eclipse:SetTheme can recolor it live
+-- binds a property to a theme token so Raijin:SetTheme can recolor it live
 local function skin(inst, prop, key)
-	inst[prop] = Eclipse.Theme[key]
-	table.insert(Eclipse._themed, { inst, prop, key })
+	inst[prop] = Raijin.Theme[key]
+	table.insert(Raijin._themed, { inst, prop, key })
 	return inst
 end
 
@@ -222,7 +223,7 @@ end
 ----------------------------------------------------------------------
 -- Theme
 ----------------------------------------------------------------------
-function Eclipse:SetTheme(key, color)
+function Raijin:SetTheme(key, color)
 	if not self.Theme[key] then return end
 	self.Theme[key] = color
 	for _, entry in ipairs(self._themed) do
@@ -240,14 +241,14 @@ local hasFS = type(writefile) == "function" and type(readfile) == "function"
 	and type(makefolder) == "function" and type(listfiles) == "function"
 	and type(delfile) == "function"
 
-Eclipse.HasFileAccess = hasFS
+Raijin.HasFileAccess = hasFS
 
 local function cleanName(name)
 	name = tostring(name or ""):gsub("[^%w%-_ ]", ""):gsub("^%s+", ""):gsub("%s+$", "")
 	return name
 end
 
-function Eclipse:SetFolder(folder)
+function Raijin:SetFolder(folder)
 	self.Folder = folder
 	if hasFS then
 		pcall(function()
@@ -257,7 +258,7 @@ function Eclipse:SetFolder(folder)
 	end
 end
 
-function Eclipse:Export()
+function Raijin:Export()
 	local data = {}
 	for flag, el in pairs(self.Options) do
 		if el.Config and el.Serialize then data[flag] = el:Serialize() end
@@ -265,7 +266,7 @@ function Eclipse:Export()
 	return HttpService:JSONEncode(data)
 end
 
-function Eclipse:Import(json)
+function Raijin:Import(json)
 	local ok, data = pcall(HttpService.JSONDecode, HttpService, json)
 	if not ok or type(data) ~= "table" then return false, "invalid config" end
 	local applied = 0
@@ -278,7 +279,7 @@ function Eclipse:Import(json)
 	return true, applied
 end
 
-function Eclipse:ListConfigs()
+function Raijin:ListConfigs()
 	local names = {}
 	if hasFS then
 		pcall(function()
@@ -294,7 +295,7 @@ function Eclipse:ListConfigs()
 	return names
 end
 
-function Eclipse:SaveConfig(name)
+function Raijin:SaveConfig(name)
 	name = cleanName(name)
 	if name == "" then return false, "config needs a name" end
 	local json = self:Export()
@@ -307,7 +308,7 @@ function Eclipse:SaveConfig(name)
 	return true
 end
 
-function Eclipse:LoadConfig(name)
+function Raijin:LoadConfig(name)
 	name = cleanName(name)
 	if name == "" then return false, "pick a config first" end
 	local json
@@ -324,7 +325,7 @@ function Eclipse:LoadConfig(name)
 	return self:Import(json)
 end
 
-function Eclipse:DeleteConfig(name)
+function Raijin:DeleteConfig(name)
 	name = cleanName(name)
 	if name == "" then return false, "pick a config first" end
 	if hasFS then
@@ -339,7 +340,7 @@ function Eclipse:DeleteConfig(name)
 	return true
 end
 
-function Eclipse:SetAutoload(name)
+function Raijin:SetAutoload(name)
 	name = name and cleanName(name) or nil
 	if hasFS then
 		local path = self.Folder .. "/autoload.txt"
@@ -350,7 +351,7 @@ function Eclipse:SetAutoload(name)
 	end
 end
 
-function Eclipse:GetAutoload()
+function Raijin:GetAutoload()
 	if hasFS then
 		local path = self.Folder .. "/autoload.txt"
 		if isfile(path) then
@@ -362,7 +363,7 @@ function Eclipse:GetAutoload()
 	return self._memory.autoload
 end
 
-function Eclipse:LoadAutoload()
+function Raijin:LoadAutoload()
 	local name = self:GetAutoload()
 	if not name then return false end
 	local ok, info = self:LoadConfig(name)
@@ -373,7 +374,7 @@ end
 ----------------------------------------------------------------------
 -- Spine: the left edge of each window fills as toggles are switched on
 ----------------------------------------------------------------------
-function Eclipse:_refreshSpine()
+function Raijin:_refreshSpine()
 	local total, active = 0, 0
 	for _, el in pairs(self.Options) do
 		if el.Kind == "Toggle" and el.Opts.Spine ~= false then
@@ -388,51 +389,94 @@ function Eclipse:_refreshSpine()
 end
 
 ----------------------------------------------------------------------
+-- Logo (drawn from pixel data so no asset upload is needed)
+----------------------------------------------------------------------
+local LOGO_W, LOGO_H = 28, 35
+local LOGO_DATA = "0,0,229,229,255,20;27,0,229,229,255,20;9,10,254,149,0,29;8,11,255,166,27,66;9,11,255,150,0,34;4,12,255,155,14,18;5,12,254,144,4,53;6,12,254,168,19,106;7,12,255,185,50,162;8,12,255,176,46,153;9,12,254,162,24,105;10,12,255,138,7,35;11,12,254,132,10,25;12,12,255,133,12,21;13,12,255,127,14,18;15,12,255,127,11,22;16,12,255,135,7,32;17,12,255,137,6,37;18,12,255,134,6,38;19,12,255,143,6,41;20,12,255,154,9,56;4,13,254,194,85,105;5,13,254,222,145,207;6,13,255,245,202,251;7,13,254,228,167,233;8,13,254,223,167,212;9,13,255,228,180,208;10,13,255,230,183,215;11,13,254,230,186,221;12,13,254,233,190,221;13,13,254,232,191,217;14,13,255,233,193,218;15,13,255,232,187,225;16,13,255,228,174,229;17,13,255,227,174,219;18,13,254,224,168,221;19,13,254,219,155,207;20,13,255,205,103,204;21,13,255,161,36,76;22,13,255,155,14,36;5,14,255,138,5,48;6,14,255,186,53,134;7,14,254,220,136,210;8,14,255,244,211,248;9,14,254,243,221,242;10,14,255,245,229,244;11,14,255,248,237,248;12,14,255,250,240,251;13,14,255,251,244,252;14,14,255,250,241,250;15,14,255,247,235,247;16,14,255,246,233,244;17,14,255,245,228,243;18,14,255,243,221,237;19,14,254,240,214,234;20,14,255,231,193,220;21,14,254,215,119,212;22,14,255,172,37,130;7,15,255,136,8,30;8,15,255,181,44,131;9,15,255,205,105,164;10,15,255,221,150,175;11,15,255,224,165,159;12,15,255,228,180,143;13,15,255,229,186,131;14,15,255,229,188,131;15,15,255,226,172,143;16,15,255,219,149,167;17,15,255,223,159,163;18,15,254,230,178,210;19,15,255,246,233,249;20,15,255,242,221,241;21,15,254,240,189,242;22,15,255,181,47,118;8,16,255,157,12,42;9,16,255,155,14,36;12,16,255,203,107,64;18,16,255,173,62,78;19,16,255,253,242,253;20,16,255,245,225,248;21,16,255,225,156,231;22,16,255,151,0,54;9,17,255,155,11,46;10,17,255,141,14,18;11,17,254,195,101,103;12,17,255,207,121,128;17,17,255,139,15,33;18,17,255,221,160,184;19,17,255,253,248,252;20,17,255,243,220,241;21,17,255,208,126,199;22,17,255,127,10,24;9,18,254,153,10,25;10,18,255,190,82,139;11,18,255,223,163,224;12,18,255,153,28,45;13,18,255,137,6,37;14,18,255,188,79,112;15,18,255,212,129,157;16,18,254,222,156,182;17,18,255,231,181,224;18,18,255,251,240,253;19,18,255,250,241,252;20,18,255,234,192,239;21,18,255,175,47,96;22,18,255,161,6,38;23,18,255,170,38,33;7,19,255,153,0,20;8,19,254,147,10,50;9,19,255,200,101,153;10,19,255,239,204,244;11,19,255,198,101,181;12,19,255,207,125,150;13,19,254,237,195,232;14,19,255,251,235,253;15,19,255,252,245,253;16,19,255,252,248,253;17,19,255,253,247,253;18,19,255,253,241,253;19,19,255,229,170,230;20,19,255,176,56,94;21,19,255,155,10,51;6,20,255,147,0,19;7,20,255,152,8,87;8,20,255,222,124,225;9,20,255,249,229,251;10,20,255,247,228,251;11,20,255,244,213,251;12,20,255,255,252,253;13,20,255,253,250,252;14,20,255,253,249,253;15,20,255,255,251,253;16,20,255,249,232,253;17,20,255,209,137,169;18,20,255,188,91,81;19,20,255,150,0,44;20,20,255,158,17,45;6,21,255,153,4,55;7,21,255,221,140,211;8,21,255,248,223,252;9,21,255,246,227,250;10,21,255,248,235,251;11,21,255,252,244,253;12,21,255,248,219,253;13,21,254,234,167,233;14,21,255,221,138,214;15,21,255,251,241,253;16,21,255,250,241,253;17,21,255,232,185,227;18,21,255,161,51,60;19,21,255,151,9,27;5,22,255,166,41,49;6,22,254,216,121,200;7,22,254,221,146,185;8,22,255,192,86,160;9,22,255,232,181,239;10,22,255,245,225,248;11,22,255,223,150,227;12,22,255,171,40,107;13,22,255,143,5,48;14,22,255,144,5,44;15,22,255,184,69,133;16,22,255,240,202,248;17,22,255,247,231,249;18,22,255,223,168,213;19,22,255,164,38,87;20,22,255,166,38,46;6,23,255,127,10,24;7,23,255,140,6,38;8,23,255,209,126,179;9,23,255,237,204,239;10,23,255,216,137,201;11,23,255,148,8,60;12,23,255,145,12,21;14,23,255,145,0,21;15,23,255,161,15,49;16,23,255,157,12,63;17,23,255,217,148,165;18,23,255,241,205,245;19,23,255,220,150,229;20,23,255,170,47,97;6,24,255,147,0,26;7,24,255,186,74,126;8,24,255,235,192,239;9,24,255,226,130,239;10,24,255,163,27,120;11,24,255,161,22,57;17,24,255,134,13,19;18,24,255,168,56,68;19,24,254,215,145,187;20,24,255,217,140,222;21,24,255,168,47,65;5,25,255,157,12,21;6,25,255,174,32,111;7,25,255,240,183,246;8,25,255,224,140,223;9,25,255,162,16,94;10,25,255,137,0,26;20,25,255,182,75,84;21,25,255,197,81,173;5,26,255,153,16,63;6,26,254,219,132,200;7,26,255,193,80,142;8,26,255,142,5,43;22,26,255,175,51,45;5,27,255,195,83,138;6,27,255,197,101,111;4,28,255,170,37,27;5,28,255,184,67,94;4,29,255,162,23,22;"
+
+-- pass an "rbxassetid://..." string as `custom` to use an uploaded image instead
+local function makeLogo(parent, height, custom)
+	local width = math.floor(height * LOGO_W / LOGO_H + 0.5)
+	if custom then
+		return new("ImageLabel", {
+			Size = UDim2.fromOffset(width, height), BackgroundTransparency = 1,
+			Image = custom, ScaleType = Enum.ScaleType.Fit,
+		}, parent)
+	end
+	local holder = new("Frame", { Size = UDim2.fromOffset(width, height), BackgroundTransparency = 1 }, parent)
+	for x, y, r, g, b, a in LOGO_DATA:gmatch("(%d+),(%d+),(%d+),(%d+),(%d+),(%d+);") do
+		new("Frame", {
+			Size = UDim2.fromScale(1.06 / LOGO_W, 1.06 / LOGO_H),
+			Position = UDim2.fromScale(tonumber(x) / LOGO_W, tonumber(y) / LOGO_H),
+			BackgroundColor3 = Color3.fromRGB(tonumber(r), tonumber(g), tonumber(b)),
+			BackgroundTransparency = 1 - tonumber(a) / 255,
+			BorderSizePixel = 0,
+		}, holder)
+	end
+	return holder
+end
+
+----------------------------------------------------------------------
 -- Notifications
 ----------------------------------------------------------------------
-function Eclipse:Notify(title, body, duration)
+local function measure(str, size, font, width)
+	local ok, v = pcall(function()
+		return TextService:GetTextSize(str, size, font, Vector2.new(width, 10000))
+	end)
+	if ok and v then return v end
+	return Vector2.new(width, math.ceil(#str * size * 0.55 / width + 1) * (size + 3))
+end
+
+function Raijin:Notify(title, body, duration)
 	local holder = self._notifHolder
 	if not self.NotificationsEnabled or not holder then return end
 	duration = duration or 4
+	body = body or ""
 
+	-- fixed size (measured), because scale-sized children inside auto-size frames blow up
+	local W = 290
+	local bodyH = body ~= "" and measure(body, 15, Enum.Font.Jura, W - 40).Y or 0
+	local H = 14 + 22 + (bodyH > 0 and bodyH + 4 or 0) + 16
+
+	local slot = new("Frame", { Size = UDim2.fromOffset(W, H), BackgroundTransparency = 1 }, holder)
 	local note = new("CanvasGroup", {
-		Size = UDim2.fromOffset(260, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BorderSizePixel = 0,
-		GroupTransparency = 1,
-	}, holder)
+		Size = UDim2.fromScale(1, 1), Position = UDim2.fromOffset(50, 0),
+		BorderSizePixel = 0, GroupTransparency = 1,
+	}, slot)
 	skin(note, "BackgroundColor3", "panel")
-	corner(note, UDim.new(0, 6))
+	corner(note, UDim.new(0, 8))
 	stroke(note, "line", 1)
-	padding(note, 16, 10, 12, 14)
-	new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, note)
 
-	local t = text(note, title, 15, "bone", Enum.Font.Jura)
-	t.Size = UDim2.new(1, 0, 0, 20)
-	t.LayoutOrder = 1
-	local b = text(note, body or "", 14, "dim")
-	b.Size = UDim2.new(1, 0, 0, 0)
-	b.AutomaticSize = Enum.AutomaticSize.Y
-	b.TextWrapped = true
-	b.TextTruncate = Enum.TextTruncate.None
-	b.LayoutOrder = 2
-
-	local accent = new("Frame", { Size = UDim2.new(0, 2, 1, 0), BorderSizePixel = 0, ZIndex = 2 }, note)
+	local accent = new("Frame", { Size = UDim2.new(0, 3, 1, 0), BorderSizePixel = 0 }, note)
 	skin(accent, "BackgroundColor3", "glow")
+
+	local t = text(note, title, 17, "bone")
+	t.Size = UDim2.new(1, -36, 0, 22)
+	t.Position = UDim2.fromOffset(20, 12)
+	if body ~= "" then
+		local b = text(note, body, 15, "dim")
+		b.Size = UDim2.new(1, -40, 0, bodyH)
+		b.Position = UDim2.fromOffset(20, 36)
+		b.TextWrapped = true
+		b.TextTruncate = Enum.TextTruncate.None
+		b.TextYAlignment = Enum.TextYAlignment.Top
+	end
+
 	local bar = new("Frame", {
-		Size = UDim2.new(1, 0, 0, 1), AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.fromScale(0, 1), BorderSizePixel = 0, ZIndex = 2,
+		Size = UDim2.new(1, 0, 0, 2), AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.fromScale(0, 1), BorderSizePixel = 0,
 	}, note)
 	skin(bar, "BackgroundColor3", "glow")
 
-	tween(note, 0.35, { GroupTransparency = 0 })
-	tween(bar, duration, { Size = UDim2.new(0, 0, 0, 1) }, Enum.EasingStyle.Linear)
+	tween(note, 0.4, { GroupTransparency = 0, Position = UDim2.fromOffset(0, 0) })
+	tween(bar, duration, { Size = UDim2.new(0, 0, 0, 2) }, Enum.EasingStyle.Linear)
 	task.delay(duration, function()
-		if note.Parent then
-			tween(note, 0.3, { GroupTransparency = 1 })
-			task.wait(0.35)
-			note:Destroy()
-		end
+		if not note.Parent then return end
+		tween(note, 0.3, { GroupTransparency = 1, Position = UDim2.fromOffset(50, 0) })
+		task.wait(0.3)
+		tween(slot, 0.25, { Size = UDim2.fromOffset(W, 0) })
+		task.wait(0.25)
+		slot:Destroy()
 	end)
 end
 
@@ -451,7 +495,7 @@ function Element:OnChanged(fn)
 end
 
 function Element:_fire(...)
-	if self.Flag then Eclipse.Flags[self.Flag] = self:Get() end
+	if self.Flag then Raijin.Flags[self.Flag] = self:Get() end
 	for _, fn in ipairs(self.Listeners) do task.spawn(safe, fn, ...) end
 	local cb = self.Opts.Callback
 	if cb then task.spawn(safe, cb, ...) end
@@ -467,8 +511,8 @@ end
 
 function Element:Destroy()
 	if self.Flag then
-		Eclipse.Options[self.Flag] = nil
-		Eclipse.Flags[self.Flag] = nil
+		Raijin.Options[self.Flag] = nil
+		Raijin.Flags[self.Flag] = nil
 	end
 	local tab = self.Section and self.Section.Tab
 	if tab then
@@ -480,12 +524,12 @@ end
 
 local function register(el)
 	if el.Flag then
-		if Eclipse.Options[el.Flag] then warn("[eclipse] duplicate flag '" .. el.Flag .. "'") end
-		Eclipse.Options[el.Flag] = el
-		Eclipse.Flags[el.Flag] = el:Get()
+		if Raijin.Options[el.Flag] then warn("[raijin] duplicate flag '" .. el.Flag .. "'") end
+		Raijin.Options[el.Flag] = el
+		Raijin.Flags[el.Flag] = el:Get()
 	end
 	local redraw = el._redraw
-	if redraw then table.insert(Eclipse._redraws, redraw) end
+	if redraw then table.insert(Raijin._redraws, redraw) end
 end
 
 function Section:_order()
@@ -522,8 +566,8 @@ function Section:_base(kind, flag, opts, height)
 		_hi = hi, _focusStroke = hs,
 	}, Element)
 
-	root.MouseEnter:Connect(function() tween(hi, 0.2, { BackgroundTransparency = 0.94 }) end)
-	root.MouseLeave:Connect(function() tween(hi, 0.2, { BackgroundTransparency = 1 }) end)
+	root.MouseEnter:Connect(function() if hi.Parent then tween(hi, 0.2, { BackgroundTransparency = 0.94 }) end end)
+	root.MouseLeave:Connect(function() if hi.Parent then tween(hi, 0.2, { BackgroundTransparency = 1 }) end end)
 
 	if opts.Focusable ~= false then table.insert(self.Tab.Focusables, el) end
 	return el
@@ -571,12 +615,12 @@ local function setupKeybind(el, host, xOffset)
 	padding(chip, 8, 0, 8, 0)
 
 	local function draw()
-		local binding = Eclipse.Binding == el
+		local binding = Raijin.Binding == el
 		chip.Text = binding and "..." or keyDisplay(el.Key)
-		chipStroke.Color = binding and Eclipse.Theme.glow or Eclipse.Theme.line
+		chipStroke.Color = binding and Raijin.Theme.glow or Raijin.Theme.line
 		modeLabel.Visible = el.Cyclable
 		modeLabel.Text = el.Mode:lower()
-		modeLabel.TextColor3 = el.State and Eclipse.Theme.glow or Eclipse.Theme.dim
+		modeLabel.TextColor3 = el.State and Raijin.Theme.glow or Raijin.Theme.dim
 	end
 	el._draw = draw
 	el._redraw = draw
@@ -617,14 +661,14 @@ local function setupKeybind(el, host, xOffset)
 	end
 
 	function el:StartBinding()
-		local prev = Eclipse.Binding
-		Eclipse.Binding = self
+		local prev = Raijin.Binding
+		Raijin.Binding = self
 		if prev and prev._draw then prev._draw() end
 		draw()
 	end
 
 	function el:StopBinding()
-		if Eclipse.Binding == self then Eclipse.Binding = nil end
+		if Raijin.Binding == self then Raijin.Binding = nil end
 		draw()
 	end
 
@@ -640,45 +684,68 @@ local function setupKeybind(el, host, xOffset)
 
 	if el.Mode == "Always" then el.State = true end
 	draw()
-	table.insert(Eclipse._keybinds, el)
+	table.insert(Raijin._keybinds, el)
 end
 
 ----------------------------------------------------------------------
--- Toggle
+-- Toggle: animated checkbox
 ----------------------------------------------------------------------
 function Section:AddToggle(flag, opts)
 	opts = opts or {}
-	local el = self:_base("Toggle", flag, opts, 34)
+	local el = self:_base("Toggle", flag, opts, 36)
 	el.Value = opts.Default == true
 
-	local name = text(el.Root, opts.Name or flag or "toggle", 16, "dim")
-	name.Size = UDim2.new(1, -60, 1, 0)
+	local name = text(el.Root, opts.Name or flag or "toggle", 17, "dim")
+	name.Size = UDim2.new(1, -44, 1, 0)
 
 	local click = new("TextButton", {
 		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "",
 	}, el.Root)
 
-	local track = new("Frame", {
-		Size = UDim2.fromOffset(40, 2), AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -5, 0.5, 0), BorderSizePixel = 0,
+	local box = new("Frame", {
+		Size = UDim2.fromOffset(22, 22), AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -2, 0.5, 0), BorderSizePixel = 0,
 	}, el.Root)
-	skin(track, "BackgroundColor3", "line")
-	local fill = new("Frame", { Size = UDim2.fromScale(0, 1), BorderSizePixel = 0 }, track)
-	skin(fill, "BackgroundColor3", "glow")
-	local bead = new("Frame", {
-		Size = UDim2.fromOffset(10, 10), AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0, 0.5), BorderSizePixel = 0, ZIndex = 2,
-	}, track)
-	corner(bead, UDim.new(1, 0))
+	corner(box, UDim.new(0, 6))
+	local boxStroke = stroke(box, "line", 1.5)
+	local boxScale = new("UIScale", { Scale = 1 }, box)
+
+	-- the check is two rounded bars that grow in one after the other
+	local function arm(cx, cy, rot)
+		local b = new("Frame", {
+			Size = UDim2.fromOffset(0, 3), AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(cx, cy), Rotation = rot, BorderSizePixel = 0, ZIndex = 2,
+		}, box)
+		skin(b, "BackgroundColor3", "ink")
+		corner(b, UDim.new(1, 0))
+		return b
+	end
+	local L1, L2 = 6, 11.5
+	local arm1 = arm(7.6, 13.2, 45)
+	local arm2 = arm(12.9, 11, -50)
 
 	local function draw(animate)
-		local on = el.Value
-		apply(fill, { Size = UDim2.fromScale(on and 1 or 0, 1) }, animate)
-		apply(bead, {
-			Position = UDim2.fromScale(on and 1 or 0, 0.5),
-			BackgroundColor3 = on and Eclipse.Theme.glow or Eclipse.Theme.dim,
-		}, animate)
-		apply(name, { TextColor3 = on and Eclipse.Theme.bone or Eclipse.Theme.dim }, animate)
+		local on, T = el.Value, Raijin.Theme
+		apply(box, { BackgroundColor3 = on and T.glow or T.ink }, animate, 0.2)
+		apply(boxStroke, { Color = on and T.glow or T.line }, animate, 0.2)
+		apply(name, { TextColor3 = on and T.bone or T.dim }, animate, 0.2)
+		if animate then
+			boxScale.Scale = on and 0.78 or 0.9
+			tween(boxScale, 0.4, { Scale = 1 }, Enum.EasingStyle.Back)
+			if on then
+				arm1.Size, arm2.Size = UDim2.fromOffset(0, 3), UDim2.fromOffset(0, 3)
+				tween(arm1, 0.12, { Size = UDim2.fromOffset(L1, 3) }, Enum.EasingStyle.Quad)
+				task.delay(0.09, function()
+					if el.Value then tween(arm2, 0.2, { Size = UDim2.fromOffset(L2, 3) }, Enum.EasingStyle.Back) end
+				end)
+			else
+				tween(arm2, 0.1, { Size = UDim2.fromOffset(0, 3) }, Enum.EasingStyle.Quad)
+				tween(arm1, 0.1, { Size = UDim2.fromOffset(0, 3) }, Enum.EasingStyle.Quad)
+			end
+		else
+			arm1.Size = UDim2.fromOffset(on and L1 or 0, 3)
+			arm2.Size = UDim2.fromOffset(on and L2 or 0, 3)
+		end
 	end
 	el._redraw = function() draw(false) end
 	draw(false)
@@ -689,7 +756,7 @@ function Section:AddToggle(flag, opts)
 		if v == self.Value then return end
 		self.Value = v
 		draw(true)
-		Eclipse:_refreshSpine()
+		Raijin:_refreshSpine()
 		if not silent then self:_fire(v) end
 	end
 	function el:Serialize() return self.Value end
@@ -701,7 +768,7 @@ function Section:AddToggle(flag, opts)
 			Kind = "Keybind", Flag = kflag, Root = self.Root, Section = self.Section, Opts = kopts,
 			Listeners = {}, Config = kopts.Config ~= false and kflag ~= nil,
 		}, Element)
-		setupKeybind(kb, self.Root, -52)
+		setupKeybind(kb, self.Root, -38)
 		register(kb)
 		self.Keybind = kb
 		self.Alt = function() kb:StartBinding() end
@@ -727,24 +794,24 @@ function Section:AddSlider(flag, opts)
 	local dec = decimalsOf(inc)
 	local suffix = opts.Suffix or ""
 
-	local el = self:_base("Slider", flag, opts, 54)
+	local el = self:_base("Slider", flag, opts, 58)
 	el.Value = math.clamp(roundTo(opts.Default or min, inc), min, max)
 
-	local name = text(el.Root, opts.Name or flag or "slider", 16, "dim")
-	name.Size = UDim2.new(0.6, 0, 0, 30)
-	local value = text(el.Root, "", 16, "bone", nil, Enum.TextXAlignment.Right)
-	value.Size = UDim2.new(0.4, 0, 0, 30)
+	local name = text(el.Root, opts.Name or flag or "slider", 17, "dim")
+	name.Size = UDim2.new(0.6, 0, 0, 32)
+	local value = text(el.Root, "", 17, "bone", nil, Enum.TextXAlignment.Right)
+	value.Size = UDim2.new(0.4, 0, 0, 32)
 	value.AnchorPoint = Vector2.new(1, 0)
 	value.Position = UDim2.fromScale(1, 0)
 
 	local track = new("Frame", {
-		Size = UDim2.new(1, 0, 0, 2), Position = UDim2.fromOffset(0, 40), BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 0, 3), Position = UDim2.fromOffset(0, 44), BorderSizePixel = 0,
 	}, el.Root)
 	skin(track, "BackgroundColor3", "line")
 	local fill = new("Frame", { Size = UDim2.fromScale(0, 1), BorderSizePixel = 0 }, track)
 	skin(fill, "BackgroundColor3", "glow")
 	local bead = new("Frame", {
-		Size = UDim2.fromOffset(10, 10), AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(12, 12), AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0, 0.5), BorderSizePixel = 0, ZIndex = 2,
 	}, track)
 	skin(bead, "BackgroundColor3", "bone")
@@ -771,7 +838,7 @@ function Section:AddSlider(flag, opts)
 	function el:Deserialize(v) self:Set(v) end
 
 	local hit = new("TextButton", {
-		Size = UDim2.new(1, 0, 0, 26), Position = UDim2.fromOffset(0, 28),
+		Size = UDim2.new(1, 0, 0, 28), Position = UDim2.fromOffset(0, 30),
 		BackgroundTransparency = 1, Text = "",
 	}, el.Root)
 
@@ -812,7 +879,7 @@ end
 ----------------------------------------------------------------------
 function Section:AddDropdown(flag, opts)
 	opts = opts or {}
-	local ROW, OPT = 36, 28
+	local ROW, OPT = 38, 30
 	local multi = opts.Multi == true
 	local maxVisible = opts.MaxVisible or 5
 	local options = opts.Options or {}
@@ -830,7 +897,7 @@ function Section:AddDropdown(flag, opts)
 		el.Value = opts.Default
 	end
 
-	local name = text(el.Root, opts.Name or flag or "dropdown", 16, "dim")
+	local name = text(el.Root, opts.Name or flag or "dropdown", 17, "dim")
 	name.Size = UDim2.new(0.5, 0, 0, ROW)
 	local summary = text(el.Root, "", 15, "bone", nil, Enum.TextXAlignment.Right)
 	summary.Size = UDim2.new(0.5, -24, 0, ROW)
@@ -878,9 +945,9 @@ function Section:AddDropdown(flag, opts)
 	local function paint()
 		for i, b in ipairs(buttons) do
 			local on = selected(b.name)
-			b.label.TextColor3 = on and Eclipse.Theme.bone or Eclipse.Theme.dim
+			b.label.TextColor3 = on and Raijin.Theme.bone or Raijin.Theme.dim
 			b.bead.BackgroundTransparency = on and 0 or 1
-			local focused = open and Eclipse.PadMode and Eclipse.NavLock and i == cursor
+			local focused = open and Raijin.PadMode and Raijin.NavLock and i == cursor
 			b.btn.BackgroundTransparency = focused and 0.9 or 1
 		end
 		if multi then
@@ -931,15 +998,15 @@ function Section:AddDropdown(flag, opts)
 		tween(el.Root, 0.3, { Size = UDim2.new(1, 0, 0, ROW + (v and listHeight() + 6 or 0)) })
 		tween(barV, 0.3, { BackgroundTransparency = v and 1 or 0 })
 		if v then
-			Eclipse.NavLock = lock
+			Raijin.NavLock = lock
 			for i, o in ipairs(options) do
 				if selected(o) then
 					cursor = i
 					break
 				end
 			end
-		elseif Eclipse.NavLock == lock then
-			Eclipse.NavLock = nil
+		elseif Raijin.NavLock == lock then
+			Raijin.NavLock = nil
 		end
 		paint()
 		if not v then
@@ -1002,7 +1069,7 @@ function Section:AddDropdown(flag, opts)
 		end
 		rebuild()
 		if open then tween(el.Root, 0.2, { Size = UDim2.new(1, 0, 0, ROW + listHeight() + 6) }) end
-		if self.Flag then Eclipse.Flags[self.Flag] = self:Get() end
+		if self.Flag then Raijin.Flags[self.Flag] = self:Get() end
 	end
 
 	function el:Serialize() return self:Get() end
@@ -1023,9 +1090,9 @@ end
 ----------------------------------------------------------------------
 function Section:AddKeybind(flag, opts)
 	opts = opts or {}
-	local el = self:_base("Keybind", flag, opts, 34)
-	local name = text(el.Root, opts.Name or flag or "keybind", 16, "dim")
-	name.Size = UDim2.new(1, -140, 1, 0)
+	local el = self:_base("Keybind", flag, opts, 36)
+	local name = text(el.Root, opts.Name or flag or "keybind", 17, "dim")
+	name.Size = UDim2.new(1, -130, 1, 0)
 	setupKeybind(el, el.Root, -2)
 	el.Activate = function() el:StartBinding() end
 	el.Cycle = function() el:CycleMode() end
@@ -1038,10 +1105,10 @@ end
 ----------------------------------------------------------------------
 function Section:AddButton(opts)
 	opts = opts or {}
-	local el = self:_base("Button", nil, opts, 38)
+	local el = self:_base("Button", nil, opts, 42)
 	local btn = new("TextButton", {
 		Size = UDim2.new(1, 0, 1, -6), Position = UDim2.fromOffset(0, 3), BackgroundTransparency = 1,
-		Text = opts.Name or "button", TextSize = 15, Font = Enum.Font.Jura,
+		Text = opts.Name or "button", TextSize = 16, Font = Enum.Font.Jura,
 	}, el.Root)
 	skin(btn, "TextColor3", "bone")
 	corner(btn, UDim.new(0, 4))
@@ -1049,8 +1116,8 @@ function Section:AddButton(opts)
 
 	function el:Get() return nil end
 	el.Activate = function()
-		s.Color = Eclipse.Theme.glow
-		tween(s, 0.5, { Color = Eclipse.Theme.line })
+		s.Color = Raijin.Theme.glow
+		tween(s, 0.5, { Color = Raijin.Theme.line })
 		el:_fire()
 	end
 	el.SetText = function(_, t) btn.Text = t end
@@ -1064,15 +1131,15 @@ end
 ----------------------------------------------------------------------
 function Section:AddTextbox(flag, opts)
 	opts = opts or {}
-	local el = self:_base("Textbox", flag, opts, 58)
+	local el = self:_base("Textbox", flag, opts, 62)
 	el.Value = opts.Default or ""
 
-	local name = text(el.Root, opts.Name or flag or "textbox", 16, "dim")
-	name.Size = UDim2.new(1, 0, 0, 28)
+	local name = text(el.Root, opts.Name or flag or "textbox", 17, "dim")
+	name.Size = UDim2.new(1, 0, 0, 30)
 
 	local box = new("TextBox", {
-		Size = UDim2.new(1, 0, 0, 24), Position = UDim2.fromOffset(0, 28), BackgroundTransparency = 1,
-		Text = el.Value, PlaceholderText = opts.Placeholder or "type here", TextSize = 15,
+		Size = UDim2.new(1, 0, 0, 24), Position = UDim2.fromOffset(0, 32), BackgroundTransparency = 1,
+		Text = el.Value, PlaceholderText = opts.Placeholder or "type here", TextSize = 16,
 		Font = Enum.Font.Jura, TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false,
 		ClipsDescendants = true,
 	}, el.Root)
@@ -1094,9 +1161,9 @@ function Section:AddTextbox(flag, opts)
 	function el:Serialize() return self.Value end
 	function el:Deserialize(v) self:Set(v) end
 
-	box.Focused:Connect(function() tween(line, 0.2, { BackgroundColor3 = Eclipse.Theme.glow }) end)
+	box.Focused:Connect(function() tween(line, 0.2, { BackgroundColor3 = Raijin.Theme.glow }) end)
 	box.FocusLost:Connect(function(enter)
-		tween(line, 0.2, { BackgroundColor3 = Eclipse.Theme.line })
+		tween(line, 0.2, { BackgroundColor3 = Raijin.Theme.line })
 		el.Value = box.Text
 		el:_fire(box.Text, enter)
 	end)
@@ -1114,9 +1181,11 @@ function Section:AddLabel(str, opts)
 	opts = opts or {}
 	opts.Focusable = false
 	local el = self:_base("Label", nil, opts, 0)
+	el._hi:Destroy()
+	el._focusStroke = nil
 	el.Root.AutomaticSize = Enum.AutomaticSize.Y
 	el.Root.Size = UDim2.new(1, 0, 0, 0)
-	local l = text(el.Root, str, 14, opts.Bright and "bone" or "dim")
+	local l = text(el.Root, str, 15, opts.Bright and "bone" or "dim")
 	l.Size = UDim2.new(1, 0, 0, 0)
 	l.AutomaticSize = Enum.AutomaticSize.Y
 	l.TextWrapped = true
@@ -1158,11 +1227,11 @@ function Tab:AddSection(name, side)
 	skin(frame, "BackgroundColor3", "raise")
 	corner(frame, UDim.new(0, 6))
 	stroke(frame, "line", 1)
-	padding(frame, 12, 8, 12, 12)
+	padding(frame, 14, 10, 14, 14)
 	new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, frame)
 
-	local title = text(frame, name, 13, "dim")
-	title.Size = UDim2.new(1, 0, 0, 26)
+	local title = text(frame, name, 14, "dim")
+	title.Size = UDim2.new(1, 0, 0, 28)
 	title.LayoutOrder = 0
 
 	local section = setmetatable({ Tab = self, Body = frame, Column = col, _o = 0 }, Section)
@@ -1191,7 +1260,7 @@ end
 local Window = {}
 Window.__index = Window
 
-local BTN_H, BTN_GAP, RAIL_TOP, RAIL_W, HEAD_H, FOOT_H = 34, 2, 12, 140, 52, 26
+local BTN_H, BTN_GAP, RAIL_TOP, RAIL_W, HEAD_H, FOOT_H = 40, 2, 14, 172, 66, 30
 
 local DIRS = {
 	[Enum.KeyCode.DPadUp] = "Up", [Enum.KeyCode.DPadDown] = "Down",
@@ -1209,35 +1278,35 @@ local SINK_KEYS = {
 
 local held = {} -- controller direction repeat: key -> { dir, t, last }
 
-function Eclipse:CreateWindow(cfg)
+function Raijin:CreateWindow(cfg)
 	cfg = cfg or {}
 	self:_init()
 	local playerGui = LocalPlayer:WaitForChild("PlayerGui")
-	local oldGui = playerGui:FindFirstChild("Eclipse")
+	local oldGui = playerGui:FindFirstChild("Raijin")
 	if oldGui then oldGui:Destroy() end
 
-	local W, H = cfg.Width or 620, cfg.Height or 440
+	local W, H = cfg.Width or 800, cfg.Height or 560
 	local win = setmetatable({
-		Tabs = {}, Open = false, Focused = nil, CurrentTab = nil, UserScale = 1,
+		Tabs = {}, Open = false, Focused = nil, CurrentTab = nil, UserScale = 1, W = W, H = H,
 		MenuKey = cfg.MenuKey or Enum.KeyCode.RightShift,
 	}, Window)
 
 	local gui = new("ScreenGui", {
-		Name = "Eclipse", ResetOnSpawn = false, IgnoreGuiInset = true,
+		Name = "Raijin", ResetOnSpawn = false, IgnoreGuiInset = true,
 		DisplayOrder = 100, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	}, playerGui)
 	win.Gui = gui
 
 	-- notification stack
 	local holder = new("Frame", {
-		Size = UDim2.new(0, 260, 1, -40), AnchorPoint = Vector2.new(1, 0),
+		Size = UDim2.new(0, 290, 1, -40), AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.new(1, -20, 0, 20), BackgroundTransparency = 1,
 	}, gui)
 	new("UIListLayout", {
 		Padding = UDim.new(0, 8), HorizontalAlignment = Enum.HorizontalAlignment.Right,
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	}, holder)
-	Eclipse._notifHolder = holder
+	Raijin._notifHolder = holder
 
 	-- a Modal button frees the mouse when the game locks it (shift lock / first person)
 	win.Modal = new("TextButton", {
@@ -1267,10 +1336,13 @@ function Eclipse:CreateWindow(cfg)
 	local header = new("Frame", {
 		Size = UDim2.new(1, 0, 0, HEAD_H), BackgroundTransparency = 1, Active = true,
 	}, frame)
-	local title = text(header, cfg.Title or "eclipse", 14, "bone", Enum.Font.Michroma)
+	local logo = makeLogo(header, 34, cfg.Logo)
+	logo.AnchorPoint = Vector2.new(0, 0.5)
+	logo.Position = UDim2.new(0, 20, 0.5, 0)
+	local title = text(header, cfg.Title or "raijin", 17, "bone", Enum.Font.Michroma)
 	title.Size = UDim2.new(0.5, 0, 1, 0)
-	title.Position = UDim2.fromOffset(22, 0)
-	local sub = text(header, cfg.Subtitle or "", 13, "dim", nil, Enum.TextXAlignment.Right)
+	title.Position = UDim2.fromOffset(logo.Size.X.Offset + 32, 0)
+	local sub = text(header, cfg.Subtitle or "", 14, "dim", nil, Enum.TextXAlignment.Right)
 	sub.Size = UDim2.new(0.4, 0, 1, 0)
 	sub.AnchorPoint = Vector2.new(1, 0)
 	sub.Position = UDim2.new(1, -20, 0, 0)
@@ -1313,7 +1385,7 @@ function Eclipse:CreateWindow(cfg)
 	padding(win.TabList, 8, RAIL_TOP, 8, 0)
 	new("UIListLayout", { Padding = UDim.new(0, BTN_GAP), SortOrder = Enum.SortOrder.LayoutOrder }, win.TabList)
 	win.Indicator = new("Frame", {
-		Size = UDim2.fromOffset(2, 18), Position = UDim2.fromOffset(2, RAIL_TOP + (BTN_H - 18) / 2),
+		Size = UDim2.fromOffset(3, 20), Position = UDim2.fromOffset(2, RAIL_TOP + (BTN_H - 20) / 2),
 		BorderSizePixel = 0, ZIndex = 3,
 	}, rail)
 	skin(win.Indicator, "BackgroundColor3", "glow")
@@ -1333,30 +1405,25 @@ function Eclipse:CreateWindow(cfg)
 	----------------------------------------------------------------
 	if cfg.Orb ~= false then
 		local orb = new("TextButton", {
-			Size = UDim2.fromOffset(52, 52), AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.new(0, 24, 0.5, 0), Text = "", ClipsDescendants = true,
+			Size = UDim2.fromOffset(58, 58), AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 24, 0.5, 0), Text = "",
 		}, gui)
 		skin(orb, "BackgroundColor3", "ink")
-		corner(orb, UDim.new(1, 0))
-		win.OrbStroke = stroke(orb, "line", 1)
-		local moon = new("Frame", {
-			Size = UDim2.fromOffset(22, 22), AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.fromScale(0.5, 0.5), BorderSizePixel = 0,
-		}, orb)
-		skin(moon, "BackgroundColor3", "bone")
-		corner(moon, UDim.new(1, 0))
-		win.Shade = new("Frame", {
-			Size = UDim2.fromOffset(22, 22), AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new(0.5, 6, 0.5, -2), BorderSizePixel = 0, ZIndex = 2,
-		}, orb)
-		skin(win.Shade, "BackgroundColor3", "ink")
-		corner(win.Shade, UDim.new(1, 0))
+		corner(orb, UDim.new(0, 16))
+		win.OrbStroke = stroke(orb, "line", 1.5)
+		local mark = makeLogo(orb, 36, cfg.Logo)
+		mark.AnchorPoint = Vector2.new(0.5, 0.5)
+		mark.Position = UDim2.fromScale(0.5, 0.5)
+		local pop = new("UIScale", { Scale = 1 }, orb)
+		win.OrbScale = pop
 		orb.MouseButton1Click:Connect(function() win:Toggle() end)
 		orb.MouseEnter:Connect(function()
-			if not win.Open then tween(win.OrbStroke, 0.2, { Color = Eclipse.Theme.dim }) end
+			tween(pop, 0.2, { Scale = 1.06 })
+			if not win.Open then tween(win.OrbStroke, 0.2, { Color = Raijin.Theme.dim }) end
 		end)
 		orb.MouseLeave:Connect(function()
-			if not win.Open then tween(win.OrbStroke, 0.2, { Color = Eclipse.Theme.line }) end
+			tween(pop, 0.2, { Scale = 1 })
+			if not win.Open then tween(win.OrbStroke, 0.2, { Color = Raijin.Theme.line }) end
 		end)
 	end
 
@@ -1370,7 +1437,7 @@ end
 -- Window: open / close / footer / tabs
 ----------------------------------------------------------------------
 function Window:_refreshFooter()
-	if Eclipse.PadMode then
+	if Raijin.PadMode then
 		self.Footer.Text = "A select    X rebind    Y mode    LB RB tabs    B close"
 	else
 		self.Footer.Text = keyDisplay(self.MenuKey) .. " toggles the menu"
@@ -1384,43 +1451,53 @@ function Window:SetOpen(open)
 		self.Frame.Visible = true
 		self.Modal.Visible = true
 		tween(self.Frame, 0.35, { GroupTransparency = 0 })
-		tween(self.Scale, 0.45, { Scale = self.UserScale }, Enum.EasingStyle.Back)
-		ContextActionService:BindActionAtPriority("EclipseSink", function()
+		tween(self.Scale, 0.45, { Scale = self:_targetScale() }, Enum.EasingStyle.Back)
+		ContextActionService:BindActionAtPriority("RaijinSink", function()
 			return Enum.ContextActionResult.Sink
 		end, false, 3000, unpack(SINK_KEYS))
-		if Eclipse.PadMode and not self.Focused then self:_moveFocus(1) end
+		if Raijin.PadMode and not self.Focused then self:_moveFocus(1) end
 	else
-		if Eclipse.NavLock and Eclipse.NavLock.Back then Eclipse.NavLock.Back() end
-		Eclipse.NavLock = nil
-		if Eclipse.Binding then Eclipse.Binding:StopBinding() end
+		if Raijin.NavLock and Raijin.NavLock.Back then Raijin.NavLock.Back() end
+		Raijin.NavLock = nil
+		if Raijin.Binding then Raijin.Binding:StopBinding() end
 		tween(self.Frame, 0.2, { GroupTransparency = 1 })
-		tween(self.Scale, 0.25, { Scale = self.UserScale * 0.96 })
+		tween(self.Scale, 0.25, { Scale = self:_targetScale() * 0.96 })
 		self.Modal.Visible = false
-		ContextActionService:UnbindAction("EclipseSink")
+		ContextActionService:UnbindAction("RaijinSink")
 		task.delay(0.25, function()
 			if not self.Open then self.Frame.Visible = false end
 		end)
 	end
-	if self.Shade then
-		tween(self.Shade, 0.5, { Position = UDim2.new(0.5, open and 15 or 6, 0.5, -2) })
-		tween(self.OrbStroke, 0.3, { Color = open and Eclipse.Theme.glow or Eclipse.Theme.line })
+	if self.OrbStroke then
+		tween(self.OrbStroke, 0.3, { Color = open and Raijin.Theme.glow or Raijin.Theme.line })
 	end
 end
 
 function Window:Toggle() self:SetOpen(not self.Open) end
 
+-- user scale x an automatic shrink so the window always fits small screens
+function Window:_targetScale()
+	local fit = 1
+	local cam = workspace.CurrentCamera
+	if cam then
+		local vp = cam.ViewportSize
+		fit = math.min(1, vp.X * 0.94 / self.W, vp.Y * 0.94 / self.H)
+	end
+	return self.UserScale * fit
+end
+
 function Window:SetScale(s)
 	self.UserScale = s
-	if self.Open then tween(self.Scale, 0.2, { Scale = s }) end
+	if self.Open then tween(self.Scale, 0.2, { Scale = self:_targetScale() }) end
 end
 
 function Window:_styleTabs(animate)
 	for i, t in ipairs(self.Tabs) do
 		local on = t == self.CurrentTab
-		apply(t.Button, { TextColor3 = on and Eclipse.Theme.bone or Eclipse.Theme.dim }, animate)
+		apply(t.Button, { TextColor3 = on and Raijin.Theme.bone or Raijin.Theme.dim }, animate)
 		if on then
 			apply(self.Indicator, {
-				Position = UDim2.fromOffset(2, RAIL_TOP + (i - 1) * (BTN_H + BTN_GAP) + (BTN_H - 18) / 2),
+				Position = UDim2.fromOffset(2, RAIL_TOP + (i - 1) * (BTN_H + BTN_GAP) + (BTN_H - 20) / 2),
 			}, animate, 0.35)
 		end
 	end
@@ -1432,13 +1509,13 @@ function Window:SelectTab(tab)
 	self.CurrentTab = tab
 	for _, t in ipairs(self.Tabs) do t.Page.Visible = t == tab end
 	self:_styleTabs(true)
-	if Eclipse.PadMode and self.Open then self:_moveFocus(1) end
+	if Raijin.PadMode and self.Open then self:_moveFocus(1) end
 end
 
 function Window:AddTab(name)
 	local btn = new("TextButton", {
 		Size = UDim2.new(1, 0, 0, BTN_H), BackgroundTransparency = 1, Text = name,
-		TextSize = 16, Font = Enum.Font.Jura, TextXAlignment = Enum.TextXAlignment.Left,
+		TextSize = 18, Font = Enum.Font.Jura, TextXAlignment = Enum.TextXAlignment.Left,
 		LayoutOrder = #self.Tabs + 1,
 	}, self.TabList)
 	skin(btn, "TextColor3", "dim")
@@ -1450,18 +1527,22 @@ function Window:AddTab(name)
 		Visible = false,
 	}, self.Pages)
 	skin(page, "ScrollBarImageColor3", "dim")
-	padding(page, 14, 14, 16, 14)
 
+	local inner = new("Frame", {
+		Size = UDim2.new(1, -32, 0, 0), Position = UDim2.fromOffset(16, 0),
+		AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+	}, page)
+	padding(inner, 0, 16, 0, 20)
 	local cols = new("Frame", {
 		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
-	}, page)
+	}, inner)
 	new("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 12),
+		FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 14),
 		SortOrder = Enum.SortOrder.LayoutOrder, VerticalAlignment = Enum.VerticalAlignment.Top,
 	}, cols)
 	local function column(order)
 		local c = new("Frame", {
-			Size = UDim2.new(0.5, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+			Size = UDim2.new(0.5, -7, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
 			BackgroundTransparency = 1, LayoutOrder = order,
 		}, cols)
 		new("UIListLayout", { Padding = UDim.new(0, 12), SortOrder = Enum.SortOrder.LayoutOrder }, c)
@@ -1475,7 +1556,7 @@ function Window:AddTab(name)
 	table.insert(self.Tabs, tab)
 	btn.MouseButton1Click:Connect(function() self:SelectTab(tab) end)
 	if not self.CurrentTab then self:SelectTab(tab) end
-	table.insert(Eclipse._redraws, function() self:_styleTabs(false) end)
+	table.insert(Raijin._redraws, function() self:_styleTabs(false) end)
 	return tab
 end
 
@@ -1502,7 +1583,7 @@ function Window:_setFocus(el)
 	if self.Focused then self.Focused:SetFocused(false) end
 	self.Focused = el
 	if el then
-		el:SetFocused(Eclipse.PadMode)
+		el:SetFocused(Raijin.PadMode)
 		self:_scrollTo(el)
 	end
 end
@@ -1516,15 +1597,15 @@ function Window:_moveFocus(step)
 end
 
 function Window:_onPadMode()
-	if self.Focused then self.Focused:SetFocused(Eclipse.PadMode) end
+	if self.Focused then self.Focused:SetFocused(Raijin.PadMode) end
 	self:_refreshFooter()
-	for _, redraw in ipairs(Eclipse._redraws) do pcall(redraw) end -- repaints dropdown cursors
-	if Eclipse.PadMode and self.Open and not self.Focused then self:_moveFocus(1) end
+	for _, redraw in ipairs(Raijin._redraws) do pcall(redraw) end -- repaints dropdown cursors
+	if Raijin.PadMode and self.Open and not self.Focused then self:_moveFocus(1) end
 end
 
 function Window:_navStep(dir)
-	Eclipse:_setPadMode(true)
-	local lock = Eclipse.NavLock
+	Raijin:_setPadMode(true)
+	local lock = Raijin.NavLock
 	if lock then
 		if lock[dir] then lock[dir]() end
 	elseif dir == "Up" or dir == "Down" then
@@ -1540,8 +1621,8 @@ function Window:_navPress(key, dir)
 end
 
 function Window:_padButton(kc)
-	Eclipse:_setPadMode(true)
-	local lock, f = Eclipse.NavLock, self.Focused
+	Raijin:_setPadMode(true)
+	local lock, f = Raijin.NavLock, self.Focused
 	if kc == Enum.KeyCode.ButtonA then
 		if lock then lock.Accept() elseif f and f.Activate then f.Activate() end
 	elseif kc == Enum.KeyCode.ButtonB then
@@ -1564,7 +1645,7 @@ function Window:_handleInput(input, processed)
 		return true
 	end
 	if kc == Enum.KeyCode.ButtonSelect then
-		Eclipse:_setPadMode(true)
+		Raijin:_setPadMode(true)
 		self:Toggle()
 		return true
 	end
@@ -1581,25 +1662,25 @@ function Window:_handleInput(input, processed)
 	return false
 end
 
-function Eclipse:_setPadMode(on)
+function Raijin:_setPadMode(on)
 	if self.PadMode == on then return end
 	self.PadMode = on
 	for _, win in ipairs(self._windows) do win:_onPadMode() end
 end
 
-function Window:Notify(title, body, duration) Eclipse:Notify(title, body, duration) end
-function Window:Destroy() Eclipse:Unload() end
+function Window:Notify(title, body, duration) Raijin:Notify(title, body, duration) end
+function Window:Destroy() Raijin:Unload() end
 
 ----------------------------------------------------------------------
 -- Global input wiring (installed once, removed by Unload)
 ----------------------------------------------------------------------
-function Eclipse:_init()
+function Raijin:_init()
 	if self._inited then return end
 	self._inited = true
 
 	connect(UserInputService.InputBegan, function(input, processed)
 		-- 1. a keybind is waiting for a key
-		local kb = Eclipse.Binding
+		local kb = Raijin.Binding
 		if kb then
 			local t, key = input.UserInputType, nil
 			if t == Enum.UserInputType.Keyboard or isGamepadInput(input) then key = input.KeyCode
@@ -1618,7 +1699,7 @@ function Eclipse:_init()
 		end
 
 		-- 2. menu key + controller navigation
-		local win = Eclipse.ActiveWindow
+		local win = Raijin.ActiveWindow
 		if win and not UserInputService:GetFocusedTextBox() then
 			if win:_handleInput(input, processed) then return end
 		end
@@ -1626,7 +1707,7 @@ function Eclipse:_init()
 
 		-- 3. gameplay keybinds (pad keys are ignored while the menu is open, they navigate it)
 		local menuOpen = win and win.Open
-		for _, k in ipairs(Eclipse._keybinds) do
+		for _, k in ipairs(Raijin._keybinds) do
 			if k.Key and inputMatches(k, input) and not (menuOpen and isPadKey(k.Key)) then
 				if k.Mode == "Toggle" then k:SetState(not k.State)
 				elseif k.Mode == "Hold" then k:SetState(true)
@@ -1638,7 +1719,7 @@ function Eclipse:_init()
 	connect(UserInputService.InputEnded, function(input)
 		local dir = DIRS[input.KeyCode]
 		if dir then held["dpad" .. dir] = nil end
-		for _, k in ipairs(Eclipse._keybinds) do
+		for _, k in ipairs(Raijin._keybinds) do
 			if k.Mode == "Hold" and k.Key and inputMatches(k, input) then k:SetState(false) end
 		end
 	end)
@@ -1647,7 +1728,7 @@ function Eclipse:_init()
 	local stickDir
 	connect(UserInputService.InputChanged, function(input)
 		if input.KeyCode ~= Enum.KeyCode.Thumbstick1 then return end
-		local win = Eclipse.ActiveWindow
+		local win = Raijin.ActiveWindow
 		local d
 		if win and win.Open and not UserInputService:GetFocusedTextBox() then
 			local p = input.Position
@@ -1664,7 +1745,7 @@ function Eclipse:_init()
 	-- hold-to-repeat for d-pad / stick
 	connect(RunService.Heartbeat, function()
 		local now = os.clock()
-		local win = Eclipse.ActiveWindow
+		local win = Raijin.ActiveWindow
 		for _, h in pairs(held) do
 			if win and win.Open and now - h.t > 0.35 and now - h.last > 0.075 then
 				h.last = now
@@ -1675,16 +1756,16 @@ function Eclipse:_init()
 
 	local function onLastInput()
 		local n = UserInputService:GetLastInputType().Name
-		if n:match("^Gamepad%d") then Eclipse:_setPadMode(true)
-		elseif n == "Keyboard" or n:match("^Mouse") or n == "Touch" then Eclipse:_setPadMode(false) end
+		if n:match("^Gamepad%d") then Raijin:_setPadMode(true)
+		elseif n == "Keyboard" or n:match("^Mouse") or n == "Touch" then Raijin:_setPadMode(false) end
 	end
 	connect(UserInputService.LastInputTypeChanged, onLastInput)
 end
 
-function Eclipse:Unload()
+function Raijin:Unload()
 	for _, c in ipairs(self._conns) do c:Disconnect() end
 	table.clear(self._conns)
-	ContextActionService:UnbindAction("EclipseSink")
+	ContextActionService:UnbindAction("RaijinSink")
 	for _, win in ipairs(self._windows) do win.Gui:Destroy() end
 	table.clear(self._windows)
 	table.clear(self._keybinds)
@@ -1701,69 +1782,69 @@ end
 -- Settings tab: menu options + config manager
 ----------------------------------------------------------------------
 local ACCENTS = {
+	gold = Color3.fromRGB(226, 168, 56), ember = Color3.fromRGB(240, 110, 60),
 	rose = Color3.fromRGB(255, 138, 168), ice = Color3.fromRGB(130, 200, 255),
-	amber = Color3.fromRGB(255, 196, 120), mint = Color3.fromRGB(140, 235, 190),
-	violet = Color3.fromRGB(184, 150, 255),
+	mint = Color3.fromRGB(140, 235, 190), violet = Color3.fromRGB(184, 150, 255),
 }
 
 function Window:AddSettingsTab()
 	local tab = self:AddTab("settings")
 
 	local menu = tab:AddSection("menu", "left")
-	menu:AddKeybind("eclipse_menu_key", { Name = "menu key", Default = self.MenuKey, Mode = "Press" })
+	menu:AddKeybind("raijin_menu_key", { Name = "menu key", Default = self.MenuKey, Mode = "Press" })
 		:OnKeyChanged(function(k)
 			if k and k.EnumType == Enum.KeyCode then
 				self.MenuKey = k
 				self:_refreshFooter()
 			end
 		end)
-	menu:AddToggle("eclipse_notifications", {
+	menu:AddToggle("raijin_notifications", {
 		Name = "notifications", Default = true, Spine = false,
-		Callback = function(v) Eclipse.NotificationsEnabled = v end,
+		Callback = function(v) Raijin.NotificationsEnabled = v end,
 	})
-	menu:AddSlider("eclipse_scale", {
+	menu:AddSlider("raijin_scale", {
 		Name = "ui scale", Min = 70, Max = 130, Default = 100, Increment = 5, Suffix = "%",
 		Callback = function(v) self:SetScale(v / 100) end,
 	})
 	local accentNames = {}
 	for n in pairs(ACCENTS) do table.insert(accentNames, n) end
 	table.sort(accentNames)
-	menu:AddDropdown("eclipse_accent", {
-		Name = "accent", Options = accentNames, Default = "rose",
-		Callback = function(v) if ACCENTS[v] then Eclipse:SetTheme("glow", ACCENTS[v]) end end,
+	menu:AddDropdown("raijin_accent", {
+		Name = "accent", Options = accentNames, Default = "gold",
+		Callback = function(v) if ACCENTS[v] then Raijin:SetTheme("glow", ACCENTS[v]) end end,
 	})
-	menu:AddButton({ Name = "unload", Callback = function() Eclipse:Unload() end })
+	menu:AddButton({ Name = "unload", Callback = function() Raijin:Unload() end })
 
 	local cfgSec = tab:AddSection("config", "right")
-	local nameBox = cfgSec:AddTextbox("eclipse_cfg_name", { Name = "new config", Placeholder = "name", Config = false })
-	local list = cfgSec:AddDropdown("eclipse_cfg_list", { Name = "configs", Options = Eclipse:ListConfigs(), Config = false })
-	local auto = cfgSec:AddLabel("autoload: " .. (Eclipse:GetAutoload() or "none"))
+	local nameBox = cfgSec:AddTextbox("raijin_cfg_name", { Name = "new config", Placeholder = "name", Config = false })
+	local list = cfgSec:AddDropdown("raijin_cfg_list", { Name = "configs", Options = Raijin:ListConfigs(), Config = false })
+	local auto = cfgSec:AddLabel("autoload: " .. (Raijin:GetAutoload() or "none"))
 	if not hasFS then cfgSec:AddLabel("no file access here, configs are kept in memory for this session") end
 
 	local function refresh()
-		list:SetOptions(Eclipse:ListConfigs())
-		auto:Set("autoload: " .. (Eclipse:GetAutoload() or "none"))
+		list:SetOptions(Raijin:ListConfigs())
+		auto:Set("autoload: " .. (Raijin:GetAutoload() or "none"))
 	end
 	local function report(ok, info, good)
-		Eclipse:Notify(ok and "config" or "config error", ok and good or tostring(info), 3)
+		Raijin:Notify(ok and "config" or "config error", ok and good or tostring(info), 3)
 	end
 
 	cfgSec:AddButton({ Name = "save", Callback = function()
 		local n = nameBox:Get()
 		if n == "" then n = list:Get() or "" end
-		local ok, err = Eclipse:SaveConfig(n)
+		local ok, err = Raijin:SaveConfig(n)
 		report(ok, err, "saved " .. n)
 		if ok then nameBox:Set("", true) end
 		refresh()
 	end })
 	cfgSec:AddButton({ Name = "load", Callback = function()
 		local n = list:Get()
-		local ok, res = Eclipse:LoadConfig(n)
+		local ok, res = Raijin:LoadConfig(n)
 		report(ok, res, "loaded " .. tostring(n))
 	end })
 	cfgSec:AddButton({ Name = "delete", Callback = function()
 		local n = list:Get()
-		local ok, err = Eclipse:DeleteConfig(n)
+		local ok, err = Raijin:DeleteConfig(n)
 		report(ok, err, "deleted " .. tostring(n))
 		refresh()
 	end })
@@ -1773,35 +1854,35 @@ function Window:AddSettingsTab()
 			report(false, "pick a config first")
 			return
 		end
-		Eclipse:SetAutoload(n)
+		Raijin:SetAutoload(n)
 		report(true, nil, "autoload set to " .. n)
 		refresh()
 	end })
 	cfgSec:AddDivider()
 	cfgSec:AddButton({ Name = "export to clipboard", Callback = function()
-		local json = Eclipse:Export()
+		local json = Raijin:Export()
 		if type(setclipboard) == "function" and pcall(setclipboard, json) then
 			report(true, nil, "copied to clipboard")
 		else
-			print("[eclipse] config export:\n" .. json)
+			print("[raijin] config export:\n" .. json)
 			report(true, nil, "printed to the output window")
 		end
 	end })
-	local importBox = cfgSec:AddTextbox("eclipse_cfg_import", { Name = "import json", Placeholder = "paste here", Config = false })
+	local importBox = cfgSec:AddTextbox("raijin_cfg_import", { Name = "import json", Placeholder = "paste here", Config = false })
 	cfgSec:AddButton({ Name = "import", Callback = function()
-		local ok, res = Eclipse:Import(importBox:Get())
+		local ok, res = Raijin:Import(importBox:Get())
 		report(ok, res, "imported " .. tostring(res) .. " options")
 	end })
 	return tab
 end
 
-Eclipse.Element = Element
-Eclipse.Section = Section
-Eclipse.Tab = Tab
-Eclipse.Window = Window
-Eclipse.Util = {
+Raijin.Element = Element
+Raijin.Section = Section
+Raijin.Tab = Tab
+Raijin.Window = Window
+Raijin.Util = {
 	new = new, skin = skin, tween = tween, text = text, corner = corner,
-	stroke = stroke, padding = padding, register = register, safe = safe,
+	stroke = stroke, padding = padding, register = register, safe = safe, makeLogo = makeLogo,
 }
 
-return Eclipse
+return Raijin
