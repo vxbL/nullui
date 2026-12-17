@@ -134,6 +134,28 @@ local function sameValue(a, b)
 	return a == b
 end
 
+local function colorToHex(c)
+	return string.format("#%02X%02X%02X",
+		math.clamp(math.floor(c.R * 255 + 0.5), 0, 255),
+		math.clamp(math.floor(c.G * 255 + 0.5), 0, 255),
+		math.clamp(math.floor(c.B * 255 + 0.5), 0, 255)
+	)
+end
+
+local function hexToColor(str)
+	if type(str) ~= "string" then return nil end
+	local hex = str:gsub("#", ""):gsub("%s+", "")
+	if #hex == 3 then
+		hex = hex:sub(1, 1):rep(2) .. hex:sub(2, 2):rep(2) .. hex:sub(3, 3):rep(2)
+	end
+	if #hex ~= 6 or not hex:match("^[0-9a-fA-F]+$") then return nil end
+	return Color3.fromRGB(
+		tonumber(hex:sub(1, 2), 16),
+		tonumber(hex:sub(3, 4), 16),
+		tonumber(hex:sub(5, 6), 16)
+	)
+end
+
 local function isGamepadInput(input)
 	return input.UserInputType.Name:match("^Gamepad%d") ~= nil
 end
@@ -414,7 +436,8 @@ function Raijin:Notify(title, body, duration)
 	}, slot)
 	skin(note, "BackgroundColor3", "panel")
 	corner(note, UDim.new(0, 8))
-	stroke(note, "line", 1)
+	local noteStroke = stroke(note, "line", 1)
+	noteStroke.Transparency = 1
 
 	local accent = new("Frame", { Size = UDim2.new(0, 3, 1, 0), BorderSizePixel = 0 }, note)
 	skin(accent, "BackgroundColor3", "glow")
@@ -438,10 +461,12 @@ function Raijin:Notify(title, body, duration)
 	skin(bar, "BackgroundColor3", "glow")
 
 	tween(note, 0.4, { GroupTransparency = 0, Position = UDim2.fromOffset(0, 0) })
+	tween(noteStroke, 0.4, { Transparency = 0 })
 	tween(bar, duration, { Size = UDim2.new(0, 0, 0, 2) }, Enum.EasingStyle.Linear)
 	task.delay(duration, function()
 		if not note.Parent then return end
 		tween(note, 0.3, { GroupTransparency = 1, Position = UDim2.fromOffset(50, 0) })
+		tween(noteStroke, 0.3, { Transparency = 1 })
 		task.wait(0.3)
 		tween(slot, 0.25, { Size = UDim2.fromOffset(W, 0) })
 		task.wait(0.25)
@@ -479,6 +504,10 @@ function Element:Destroy()
 	if self.Flag then
 		Raijin.Options[self.Flag] = nil
 		Raijin.Flags[self.Flag] = nil
+	end
+	if self._popup then
+		self._popup:Destroy()
+		self._popup = nil
 	end
 	local tab = self.Section and self.Section.Tab
 	if tab then
@@ -766,6 +795,7 @@ function Section:AddSlider(flag, opts)
 	name.Size = UDim2.new(0.5, 0, 0, 38)
 
 	local editing = false
+	local dragging = false
 	local value = new("TextBox", {
 		Size = UDim2.fromOffset(0, 28), AutomaticSize = Enum.AutomaticSize.X,
 		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 5),
@@ -777,6 +807,7 @@ function Section:AddSlider(flag, opts)
 	new("UISizeConstraint", { MinSize = Vector2.new(60, 28) }, value)
 	corner(value, UDim.new(0, 7))
 	local valueStroke = stroke(value, "line", 1)
+	local valueScale = new("UIScale", { Scale = 1 }, value)
 	padding(value, 10, 0, 10, 0)
 	local function fmt(v) return string.format("%." .. dec .. "f", v) end
 
@@ -784,19 +815,24 @@ function Section:AddSlider(flag, opts)
 		Size = UDim2.new(1, 0, 0, 3), Position = UDim2.fromOffset(0, 49), BorderSizePixel = 0,
 	}, el.Body)
 	skin(track, "BackgroundColor3", "line")
+	corner(track, UDim.new(1, 0))
 	local fill = new("Frame", { Size = UDim2.fromScale(0, 1), BorderSizePixel = 0 }, track)
 	skin(fill, "BackgroundColor3", "glow")
+	corner(fill, UDim.new(1, 0))
 	local bead = new("Frame", {
 		Size = UDim2.fromOffset(14, 14), AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0, 0.5), BorderSizePixel = 0, ZIndex = 2,
 	}, track)
 	skin(bead, "BackgroundColor3", "bone")
 	corner(bead, UDim.new(1, 0))
+	local beadStroke = stroke(bead, "glow", 2)
+	beadStroke.Transparency = 1
+	local beadScale = new("UIScale", { Scale = 1 }, bead)
 
 	local function draw(animate)
 		local a = (el.Value - min) / math.max(max - min, 1e-9)
-		apply(fill, { Size = UDim2.fromScale(a, 1) }, animate, 0.12)
-		apply(bead, { Position = UDim2.fromScale(a, 0.5) }, animate, 0.12)
+		apply(fill, { Size = UDim2.fromScale(a, 1) }, animate, 0.16)
+		apply(bead, { Position = UDim2.fromScale(a, 0.5) }, animate, 0.16)
 		if not editing then value.Text = fmt(el.Value) .. suffix end
 	end
 	el._redraw = function() draw(false) end
@@ -823,6 +859,7 @@ function Section:AddSlider(flag, opts)
 		editing = true
 		value.Text = fmt(el.Value)
 		tween(valueStroke, 0.2, { Color = Raijin.Theme.glow })
+		tween(valueScale, 0.22, { Scale = 1.04 }, Enum.EasingStyle.Back)
 		value.CursorPosition = #value.Text + 1
 		value.SelectionStart = 1
 	end)
@@ -834,6 +871,7 @@ function Section:AddSlider(flag, opts)
 	value.FocusLost:Connect(function()
 		editing = false
 		tween(valueStroke, 0.2, { Color = Raijin.Theme.line })
+		tween(valueScale, 0.2, { Scale = 1 })
 		el:SetFromText(value.Text)
 	end)
 	el.Box = value
@@ -844,6 +882,31 @@ function Section:AddSlider(flag, opts)
 		BackgroundTransparency = 1, Text = "",
 	}, el.Body)
 
+	local function setActive(on)
+		tween(beadScale, 0.25, { Scale = on and 1.25 or 1 }, Enum.EasingStyle.Back)
+		tween(beadStroke, 0.2, { Transparency = on and 0.15 or 1 })
+		tween(name, 0.2, { TextColor3 = on and Raijin.Theme.bone or Raijin.Theme.dim })
+		tween(track, 0.2, { Size = UDim2.new(1, 0, 0, on and 5 or 3) })
+		if on then
+			tween(valueStroke, 0.2, { Color = Raijin.Theme.glow })
+		elseif not editing then
+			tween(valueStroke, 0.2, { Color = Raijin.Theme.line })
+		end
+	end
+
+	hit.MouseEnter:Connect(function()
+		if not dragging then
+			tween(beadScale, 0.22, { Scale = 1.12 }, Enum.EasingStyle.Back)
+			tween(beadStroke, 0.18, { Transparency = 0.5 })
+		end
+	end)
+	hit.MouseLeave:Connect(function()
+		if not dragging then
+			tween(beadScale, 0.2, { Scale = 1 })
+			tween(beadStroke, 0.18, { Transparency = 1 })
+		end
+	end)
+
 	local function fromX(x)
 		local a = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
 		el:Set(min + (max - min) * a)
@@ -852,9 +915,13 @@ function Section:AddSlider(flag, opts)
 	hit.InputBegan:Connect(function(input)
 		local t = input.UserInputType
 		if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+		dragging = true
+		setActive(true)
 		fromX(input.Position.X)
 		local moveConn, endConn
 		local function stop()
+			dragging = false
+			setActive(false)
 			if moveConn then moveConn:Disconnect() end
 			if endConn then endConn:Disconnect() end
 		end
@@ -871,6 +938,347 @@ function Section:AddSlider(flag, opts)
 	local step = math.max(inc, roundTo((max - min) / 50, inc))
 	el.Adjust = function(dir) el:Set(el.Value + dir * step) end
 
+	register(el)
+	if opts.FireDefault then el:_fire(el.Value) end
+	return el
+end
+
+function Section:AddColorPicker(flag, opts)
+	opts = opts or {}
+	local el = self:_base("ColorPicker", flag, opts, 42)
+	el.Value = typeof(opts.Default) == "Color3" and opts.Default or Raijin.Theme.glow
+	local h, s, v = el.Value:ToHSV()
+
+	local titleStr = opts.Name or flag or "color"
+	local name = text(el.Body, titleStr .. ":", 17, "dim")
+	name.Size = UDim2.new(1, -56, 1, 0)
+
+	local swatch = new("TextButton", {
+		Size = UDim2.fromOffset(38, 22),
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0),
+		BackgroundColor3 = el.Value,
+		Text = "",
+		BorderSizePixel = 0,
+	}, el.Body)
+	corner(swatch, UDim.new(0, 6))
+	local swatchStroke = stroke(swatch, "line", 1)
+	local swatchScale = new("UIScale", { Scale = 1 }, swatch)
+
+	swatch.MouseEnter:Connect(function()
+		tween(swatchScale, 0.18, { Scale = 1.07 }, Enum.EasingStyle.Back)
+		tween(swatchStroke, 0.18, { Color = Raijin.Theme.glow })
+	end)
+	swatch.MouseLeave:Connect(function()
+		tween(swatchScale, 0.18, { Scale = 1 })
+		if not (el._popupOpen) then
+			tween(swatchStroke, 0.18, { Color = Raijin.Theme.line })
+		end
+	end)
+
+	local gui = self.Tab.Window.Gui
+	local POP_W, POP_H = 268, 286
+	local popup = new("CanvasGroup", {
+		Name = "ColorPicker_" .. (flag or "picker"),
+		Size = UDim2.fromOffset(POP_W, POP_H),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		BorderSizePixel = 0,
+		GroupTransparency = 1,
+		Visible = false,
+		ZIndex = 50,
+	}, gui)
+	skin(popup, "BackgroundColor3", "panel")
+	corner(popup, UDim.new(0, 10))
+	local popupStroke = stroke(popup, "line", 1)
+	popupStroke.Transparency = 1
+	local popupScale = new("UIScale", { Scale = 0.94 }, popup)
+	el._popup = popup
+	el._popupOpen = false
+
+	-- Draggable header
+	local popHeader = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 40),
+		BackgroundTransparency = 1,
+		Active = true,
+	}, popup)
+	local popTitle = text(popHeader, titleStr, 16, "bone", Enum.Font.Jura)
+	popTitle.Size = UDim2.new(1, -56, 1, 0)
+	popTitle.Position = UDim2.fromOffset(16, 0)
+
+	local closeBtn = new("TextButton", {
+		Size = UDim2.fromOffset(26, 26),
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -10, 0.5, 0),
+		BackgroundTransparency = 1,
+		Text = "×",
+		TextSize = 20,
+		Font = Enum.Font.Jura,
+	}, popHeader)
+	skin(closeBtn, "TextColor3", "dim")
+	closeBtn.MouseEnter:Connect(function() tween(closeBtn, 0.15, { TextColor3 = Raijin.Theme.bone }) end)
+	closeBtn.MouseLeave:Connect(function() tween(closeBtn, 0.15, { TextColor3 = Raijin.Theme.dim }) end)
+
+	popHeader.InputBegan:Connect(function(input)
+		local t = input.UserInputType
+		if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+		local startPos, startInput = popup.Position, input.Position
+		local moveConn, endConn
+		moveConn = UserInputService.InputChanged:Connect(function(i)
+			if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+				local d = i.Position - startInput
+				popup.Position = UDim2.new(
+					startPos.X.Scale, startPos.X.Offset + d.X,
+					startPos.Y.Scale, startPos.Y.Offset + d.Y
+				)
+			end
+		end)
+		endConn = UserInputService.InputEnded:Connect(function(i)
+			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+				moveConn:Disconnect()
+				endConn:Disconnect()
+			end
+		end)
+	end)
+
+	-- 2D Saturation / Value box
+	local svBox = new("Frame", {
+		Size = UDim2.new(1, -28, 0, 152),
+		Position = UDim2.fromOffset(14, 44),
+		BackgroundColor3 = Color3.fromHSV(h, 1, 1),
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+	}, popup)
+	corner(svBox, UDim.new(0, 8))
+
+	local satLayer = new("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BorderSizePixel = 0,
+	}, svBox)
+	new("UIGradient", {
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+	}, satLayer)
+
+	local valLayer = new("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(0, 0, 0),
+		BorderSizePixel = 0,
+	}, svBox)
+	new("UIGradient", {
+		Rotation = 90,
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(1, 0),
+		}),
+	}, valLayer)
+
+	local svCursor = new("Frame", {
+		Size = UDim2.fromOffset(16, 16),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(s, 1 - v),
+		BackgroundTransparency = 1,
+		ZIndex = 3,
+	}, svBox)
+	corner(svCursor, UDim.new(1, 0))
+	new("UIStroke", {
+		Thickness = 2,
+		Color = Color3.new(1, 1, 1),
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, svCursor)
+
+	local svHit = new("TextButton", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Text = "",
+		ZIndex = 4,
+	}, svBox)
+
+	-- Hue bar
+	local hueBar = new("Frame", {
+		Size = UDim2.new(1, -28, 0, 14),
+		Position = UDim2.fromOffset(14, 210),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BorderSizePixel = 0,
+	}, popup)
+	corner(hueBar, UDim.new(1, 0))
+	new("UIGradient", {
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
+			ColorSequenceKeypoint.new(1 / 6, Color3.fromRGB(255, 255, 0)),
+			ColorSequenceKeypoint.new(2 / 6, Color3.fromRGB(0, 255, 0)),
+			ColorSequenceKeypoint.new(3 / 6, Color3.fromRGB(0, 255, 255)),
+			ColorSequenceKeypoint.new(4 / 6, Color3.fromRGB(0, 0, 255)),
+			ColorSequenceKeypoint.new(5 / 6, Color3.fromRGB(255, 0, 255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0)),
+		}),
+	}, hueBar)
+
+	local hueKnob = new("Frame", {
+		Size = UDim2.fromOffset(18, 18),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(h, 0.5),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BorderSizePixel = 0,
+		ZIndex = 3,
+	}, hueBar)
+	corner(hueKnob, UDim.new(1, 0))
+	stroke(hueKnob, "ink", 1)
+
+	local hueHit = new("TextButton", {
+		Size = UDim2.new(1, 0, 0, 24),
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.fromScale(0, 0.5),
+		BackgroundTransparency = 1,
+		Text = "",
+		ZIndex = 4,
+	}, hueBar)
+
+	-- Hex input box
+	local hexFrame = new("Frame", {
+		Size = UDim2.new(1, -28, 0, 36),
+		Position = UDim2.fromOffset(14, 238),
+		BorderSizePixel = 0,
+	}, popup)
+	skin(hexFrame, "BackgroundColor3", "ink")
+	corner(hexFrame, UDim.new(0, 8))
+	local hexStroke = stroke(hexFrame, "line", 1)
+
+	local hexEditing = false
+	local hexBox = new("TextBox", {
+		Size = UDim2.new(1, -24, 1, 0),
+		Position = UDim2.fromOffset(12, 0),
+		BackgroundTransparency = 1,
+		Text = colorToHex(el.Value),
+		PlaceholderText = "#FFFFFF",
+		TextSize = 15,
+		Font = Enum.Font.Jura,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ClearTextOnFocus = false,
+	}, hexFrame)
+	skin(hexBox, "TextColor3", "bone")
+	skin(hexBox, "PlaceholderColor3", "dim")
+
+	local function draw(animate)
+		el.Value = Color3.fromHSV(h, s, v)
+		swatch.BackgroundColor3 = el.Value
+		svBox.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+		apply(svCursor, { Position = UDim2.fromScale(s, 1 - v) }, animate, 0.08)
+		apply(hueKnob, { Position = UDim2.fromScale(h, 0.5) }, animate, 0.08)
+		if not hexEditing then hexBox.Text = colorToHex(el.Value) end
+	end
+
+	local function setOpen(open)
+		el._popupOpen = open
+		if open then
+			popup.Visible = true
+			tween(popup, 0.25, { GroupTransparency = 0 })
+			tween(popupStroke, 0.25, { Transparency = 0 })
+			tween(popupScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
+			tween(swatchStroke, 0.2, { Color = Raijin.Theme.glow })
+		else
+			tween(popup, 0.18, { GroupTransparency = 1 })
+			tween(popupStroke, 0.18, { Transparency = 1 })
+			tween(popupScale, 0.2, { Scale = 0.94 })
+			tween(swatchStroke, 0.2, { Color = Raijin.Theme.line })
+			task.delay(0.2, function()
+				if not el._popupOpen then popup.Visible = false end
+			end)
+		end
+	end
+
+	swatch.MouseButton1Click:Connect(function() setOpen(not el._popupOpen) end)
+	closeBtn.MouseButton1Click:Connect(function() setOpen(false) end)
+
+	local function updateSV(pos)
+		s = math.clamp((pos.X - svBox.AbsolutePosition.X) / math.max(svBox.AbsoluteSize.X, 1), 0, 1)
+		v = 1 - math.clamp((pos.Y - svBox.AbsolutePosition.Y) / math.max(svBox.AbsoluteSize.Y, 1), 0, 1)
+		draw(false)
+		el:_fire(el.Value)
+	end
+
+	svHit.InputBegan:Connect(function(input)
+		local t = input.UserInputType
+		if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+		updateSV(input.Position)
+		local moveConn, endConn
+		moveConn = UserInputService.InputChanged:Connect(function(i)
+			if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+				updateSV(i.Position)
+			end
+		end)
+		endConn = UserInputService.InputEnded:Connect(function(i)
+			if i == input or i.UserInputType == Enum.UserInputType.MouseButton1 then
+				moveConn:Disconnect()
+				endConn:Disconnect()
+			end
+		end)
+	end)
+
+	local function updateHue(pos)
+		h = math.clamp((pos.X - hueBar.AbsolutePosition.X) / math.max(hueBar.AbsoluteSize.X, 1), 0, 1)
+		draw(false)
+		el:_fire(el.Value)
+	end
+
+	hueHit.InputBegan:Connect(function(input)
+		local t = input.UserInputType
+		if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+		updateHue(input.Position)
+		local moveConn, endConn
+		moveConn = UserInputService.InputChanged:Connect(function(i)
+			if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+				updateHue(i.Position)
+			end
+		end)
+		endConn = UserInputService.InputEnded:Connect(function(i)
+			if i == input or i.UserInputType == Enum.UserInputType.MouseButton1 then
+				moveConn:Disconnect()
+				endConn:Disconnect()
+			end
+		end)
+	end)
+
+	hexBox.Focused:Connect(function()
+		hexEditing = true
+		tween(hexStroke, 0.2, { Color = Raijin.Theme.glow })
+	end)
+	hexBox.FocusLost:Connect(function()
+		hexEditing = false
+		tween(hexStroke, 0.2, { Color = Raijin.Theme.line })
+		local parsed = hexToColor(hexBox.Text)
+		if parsed then
+			h, s, v = parsed:ToHSV()
+			draw(true)
+			el:_fire(el.Value)
+		else
+			hexBox.Text = colorToHex(el.Value)
+		end
+	end)
+
+	function el:Get() return self.Value end
+	function el:Set(color, silent)
+		if typeof(color) ~= "Color3" then return end
+		h, s, v = color:ToHSV()
+		draw(true)
+		if not silent then self:_fire(self.Value) end
+	end
+	function el:Serialize() return colorToHex(self.Value) end
+	function el:Deserialize(str)
+		local c = hexToColor(str)
+		if c then self:Set(c) end
+	end
+
+	el._redraw = function()
+		swatchStroke.Color = el._popupOpen and Raijin.Theme.glow or Raijin.Theme.line
+		draw(false)
+	end
+	el.Activate = function() setOpen(not el._popupOpen) end
+
+	draw(false)
 	register(el)
 	if opts.FireDefault then el:_fire(el.Value) end
 	return el
@@ -1266,7 +1674,7 @@ end
 local Window = {}
 Window.__index = Window
 
-local BTN_H, BTN_GAP, RAIL_TOP, RAIL_W, HEAD_H, FOOT_H = 40, 2, 14, 172, 66, 30
+local BTN_H, BTN_GAP, RAIL_TOP, RAIL_W, HEAD_H = 40, 2, 14, 172, 66
 
 local DIRS = {
 	[Enum.KeyCode.DPadUp] = "Up", [Enum.KeyCode.DPadDown] = "Down",
@@ -1323,8 +1731,10 @@ function Raijin:CreateWindow(cfg)
 	}, gui)
 	skin(frame, "BackgroundColor3", "panel")
 	corner(frame, UDim.new(0, 8))
-	stroke(frame, "line", 1)
+	local frameStroke = stroke(frame, "line", 1)
+	frameStroke.Transparency = 1
 	win.Frame = frame
+	win.FrameStroke = frameStroke
 	win.Scale = new("UIScale", { Scale = 0.94 }, frame)
 
 	local header = new("Frame", {
@@ -1368,7 +1778,7 @@ function Raijin:CreateWindow(cfg)
 	end)
 
 	local rail = new("Frame", {
-		Size = UDim2.new(0, RAIL_W, 1, -HEAD_H - FOOT_H), Position = UDim2.fromOffset(0, HEAD_H),
+		Size = UDim2.new(0, RAIL_W, 1, -HEAD_H), Position = UDim2.fromOffset(0, HEAD_H),
 		BackgroundTransparency = 1,
 	}, frame)
 	local railLine = new("Frame", {
@@ -1385,14 +1795,9 @@ function Raijin:CreateWindow(cfg)
 	skin(win.Indicator, "BackgroundColor3", "glow")
 
 	win.Pages = new("Frame", {
-		Size = UDim2.new(1, -RAIL_W, 1, -HEAD_H - FOOT_H), Position = UDim2.fromOffset(RAIL_W, HEAD_H),
+		Size = UDim2.new(1, -RAIL_W, 1, -HEAD_H), Position = UDim2.fromOffset(RAIL_W, HEAD_H),
 		BackgroundTransparency = 1, ClipsDescendants = true,
 	}, frame)
-
-	win.Footer = text(frame, "", 12, "dim", nil, Enum.TextXAlignment.Right)
-	win.Footer.Size = UDim2.new(1, -RAIL_W - 20, 0, FOOT_H)
-	win.Footer.AnchorPoint = Vector2.new(1, 1)
-	win.Footer.Position = UDim2.new(1, -16, 1, 0)
 
 	local showMobile = cfg.MobileButton == true
 		or (cfg.MobileButton ~= false and UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled)
@@ -1440,18 +1845,7 @@ function Raijin:CreateWindow(cfg)
 
 	table.insert(self._windows, win)
 	self.ActiveWindow = win
-	win:_refreshFooter()
 	return win
-end
-
-function Window:_refreshFooter()
-	if Raijin.PadMode then
-		self.Footer.Text = "A select    X rebind or type    Y mode    LB RB tabs    B close"
-	elseif UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then
-		self.Footer.Text = "tap the logo button to open or close"
-	else
-		self.Footer.Text = keyDisplay(self.MenuKey) .. " toggles the menu"
-	end
 end
 
 function Window:SetOpen(open)
@@ -1461,6 +1855,7 @@ function Window:SetOpen(open)
 		self.Frame.Visible = true
 		self.Modal.Visible = true
 		tween(self.Frame, 0.35, { GroupTransparency = 0 })
+		tween(self.FrameStroke, 0.35, { Transparency = 0 })
 		tween(self.Scale, 0.45, { Scale = self:_targetScale() }, Enum.EasingStyle.Back)
 		ContextActionService:BindActionAtPriority("RaijinSink", function()
 			return Enum.ContextActionResult.Sink
@@ -1475,6 +1870,7 @@ function Window:SetOpen(open)
 			self.Hovered = nil
 		end
 		tween(self.Frame, 0.2, { GroupTransparency = 1 })
+		tween(self.FrameStroke, 0.2, { Transparency = 1 })
 		tween(self.Scale, 0.25, { Scale = self:_targetScale() * 0.96 })
 		self.Modal.Visible = false
 		ContextActionService:UnbindAction("RaijinSink")
@@ -1640,7 +2036,6 @@ end
 
 function Window:_onPadMode()
 	if self.Focused then self.Focused:SetFocused(Raijin.PadMode) end
-	self:_refreshFooter()
 	for _, redraw in ipairs(Raijin._redraws) do pcall(redraw) end
 	if Raijin.PadMode and self.Open and not self.Focused then self:_moveFocus(1) end
 end
@@ -1832,7 +2227,6 @@ function Window:AddSettingsTab()
 		:OnKeyChanged(function(k)
 			if k and k.EnumType == Enum.KeyCode then
 				self.MenuKey = k
-				self:_refreshFooter()
 			end
 		end)
 	menu:AddToggle("raijin_notifications", {
@@ -1849,6 +2243,10 @@ function Window:AddSettingsTab()
 	menu:AddDropdown("raijin_accent", {
 		Name = "accent", Options = accentNames, Default = "gold",
 		Callback = function(v) if ACCENTS[v] then Raijin:SetTheme("glow", ACCENTS[v]) end end,
+	})
+	menu:AddColorPicker("raijin_custom_accent", {
+		Name = "custom accent", Default = Raijin.Theme.glow,
+		Callback = function(c) Raijin:SetTheme("glow", c) end,
 	})
 	menu:AddButton({ Name = "unload", Callback = function() Raijin:Unload() end })
 
