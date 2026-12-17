@@ -1,33 +1,3 @@
---[[
-	RAIJIN UI LIBRARY  v1.0.0
-	A minimal hairline-style Roblox UI library.
-
-	Features
-	  - Window, tabs, two-column sections
-	  - Toggle, Slider, Dropdown (single + multi), Keybind (hold/toggle/always/press),
-	    Button, Textbox, Label, Divider
-	  - Keybind chips can be attached to toggles
-	  - Flags (Raijin.Flags / Raijin.Options) + config save / load / delete / autoload / export / import
-	  - Full controller support (d-pad / left stick to move, A select, X rebind, Y mode,
-	    LB / RB tabs, B back, Select toggles the menu)
-	  - Theme tokens that can be changed at runtime (hook point for a color picker)
-	  - Notifications
-
-	Config storage
-	  If your environment exposes writefile / readfile / isfolder / makefolder / listfiles / delfile
-	  configs are saved to disk under Raijin.Folder. In plain Roblox Studio there is no file
-	  access, so configs live in memory for the session (Export / Import still work).
-
-	Quick start
-	  local Raijin = require(path.to.Raijin)
-	  local Window  = Raijin:CreateWindow({ Title = "raijin" })
-	  local Tab     = Window:AddTab("main")
-	  local Section = Tab:AddSection("example")
-	  Section:AddToggle("my_flag", { Name = "thing", Callback = function(v) print(v) end })
-	  Window:AddSettingsTab()
-	  Raijin:LoadAutoload()
-]]
-
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
@@ -40,8 +10,8 @@ local LocalPlayer = Players.LocalPlayer
 
 local Raijin = {
 	Version = "1.0.0",
-	Flags = {},    -- Raijin.Flags.my_flag -> current value
-	Options = {},  -- Raijin.Options.my_flag -> element object (:Set / :Get / ...)
+	Flags = {},
+	Options = {},
 	Folder = "raijin",
 	Theme = {
 		ink = Color3.fromRGB(9, 9, 9),
@@ -53,9 +23,9 @@ local Raijin = {
 		glow = Color3.fromRGB(226, 168, 56),
 	},
 	NotificationsEnabled = true,
-	Binding = nil,     -- keybind element currently waiting for input
-	NavLock = nil,     -- table of handlers that temporarily owns controller navigation
-	PadMode = false,   -- true while the last input came from a gamepad
+	Binding = nil,
+	NavLock = nil,
+	PadMode = false,
 	ActiveWindow = nil,
 	_conns = {},
 	_themed = {},
@@ -65,9 +35,6 @@ local Raijin = {
 	_memory = { configs = {}, autoload = nil },
 }
 
-----------------------------------------------------------------------
--- Utilities
-----------------------------------------------------------------------
 local function connect(signal, fn)
 	local c = signal:Connect(fn)
 	table.insert(Raijin._conns, c)
@@ -83,14 +50,13 @@ local function new(class, props, parent)
 	local inst = Instance.new(class)
 	if inst:IsA("GuiButton") then
 		inst.AutoButtonColor = false
-		inst.Selectable = false -- stop Roblox's built-in gamepad selection fighting ours
+		inst.Selectable = false
 	end
 	for k, v in pairs(props or {}) do inst[k] = v end
 	if parent then inst.Parent = parent end
 	return inst
 end
 
--- binds a property to a theme token so Raijin:SetTheme can recolor it live
 local function skin(inst, prop, key)
 	inst[prop] = Raijin.Theme[key]
 	table.insert(Raijin._themed, { inst, prop, key })
@@ -153,7 +119,6 @@ local function decimalsOf(inc)
 	return frac and #frac or 0
 end
 
--- snaps n to the nearest multiple of inc without float noise (0.35, not 0.35000000000000003)
 local function roundTo(n, inc)
 	if not inc or inc <= 0 then return n end
 	local r = math.floor(n / inc + 0.5) * inc
@@ -173,9 +138,6 @@ local function isGamepadInput(input)
 	return input.UserInputType.Name:match("^Gamepad%d") ~= nil
 end
 
-----------------------------------------------------------------------
--- Keys: display names + (de)serialisation
-----------------------------------------------------------------------
 local PAD_NAMES = {
 	ButtonA = "A", ButtonB = "B", ButtonX = "X", ButtonY = "Y",
 	ButtonL1 = "LB", ButtonR1 = "RB", ButtonL2 = "LT", ButtonR2 = "RT",
@@ -220,9 +182,6 @@ local function inputMatches(kb, input)
 	return input.UserInputType == k
 end
 
-----------------------------------------------------------------------
--- Theme
-----------------------------------------------------------------------
 function Raijin:SetTheme(key, color)
 	if not self.Theme[key] then return end
 	self.Theme[key] = color
@@ -233,9 +192,6 @@ function Raijin:SetTheme(key, color)
 	for _, redraw in ipairs(self._redraws) do pcall(redraw) end
 end
 
-----------------------------------------------------------------------
--- Config storage (disk when available, memory otherwise)
-----------------------------------------------------------------------
 local hasFS = type(writefile) == "function" and type(readfile) == "function"
 	and type(isfile) == "function" and type(isfolder) == "function"
 	and type(makefolder) == "function" and type(listfiles) == "function"
@@ -246,6 +202,44 @@ Raijin.HasFileAccess = hasFS
 local function cleanName(name)
 	name = tostring(name or ""):gsub("[^%w%-_ ]", ""):gsub("^%s+", ""):gsub("%s+$", "")
 	return name
+end
+
+function Raijin:ResolveLogo(source)
+	if type(source) ~= "string" or source == "" then return nil end
+	if source:match("^rbxassetid://") or source:match("^rbxasset://") then return source end
+	if not (hasFS and type(getcustomasset) == "function") then return nil end
+
+	local path = source
+	if source:match("^https?://") then
+		local file = source:gsub("[?#].*$", ""):match("([^/]+)$") or "logo.png"
+		file = file:gsub("[^%w%._%-]", "_")
+		pcall(function()
+			if not isfolder(self.Folder) then makefolder(self.Folder) end
+			if not isfolder(self.Folder .. "/assets") then makefolder(self.Folder .. "/assets") end
+		end)
+		path = self.Folder .. "/assets/" .. file
+
+		local function isPng(data) return type(data) == "string" and data:sub(1, 4) == "\137PNG" end
+		local cached = false
+		if isfile(path) then
+			local ok, data = pcall(readfile, path)
+			cached = ok and isPng(data)
+		end
+		if not cached then
+			local ok, data = pcall(function() return game:HttpGet(source) end)
+			if not ok or not isPng(data) then
+				warn("[raijin] logo download failed, use a raw link to a .png file: " .. source)
+				return nil
+			end
+			if not pcall(writefile, path, data) then return nil end
+		end
+	elseif not isfile(path) then
+		return nil
+	end
+
+	local ok, asset = pcall(getcustomasset, path)
+	if ok and type(asset) == "string" and asset ~= "" then return asset end
+	return nil
 end
 
 function Raijin:SetFolder(folder)
@@ -371,30 +365,9 @@ function Raijin:LoadAutoload()
 	return ok
 end
 
-----------------------------------------------------------------------
--- Spine: the left edge of each window fills as toggles are switched on
-----------------------------------------------------------------------
-function Raijin:_refreshSpine()
-	local total, active = 0, 0
-	for _, el in pairs(self.Options) do
-		if el.Kind == "Toggle" and el.Opts.Spine ~= false then
-			total += 1
-			if el.Value then active += 1 end
-		end
-	end
-	local frac = total > 0 and active / total or 0
-	for _, win in ipairs(self._windows) do
-		if win.Spine then tween(win.Spine, 0.5, { Size = UDim2.new(0, 2, frac, 0) }) end
-	end
-end
-
-----------------------------------------------------------------------
--- Logo (drawn from pixel data so no asset upload is needed)
-----------------------------------------------------------------------
 local LOGO_W, LOGO_H = 28, 35
 local LOGO_DATA = "0,0,229,229,255,20;27,0,229,229,255,20;9,10,254,149,0,29;8,11,255,166,27,66;9,11,255,150,0,34;4,12,255,155,14,18;5,12,254,144,4,53;6,12,254,168,19,106;7,12,255,185,50,162;8,12,255,176,46,153;9,12,254,162,24,105;10,12,255,138,7,35;11,12,254,132,10,25;12,12,255,133,12,21;13,12,255,127,14,18;15,12,255,127,11,22;16,12,255,135,7,32;17,12,255,137,6,37;18,12,255,134,6,38;19,12,255,143,6,41;20,12,255,154,9,56;4,13,254,194,85,105;5,13,254,222,145,207;6,13,255,245,202,251;7,13,254,228,167,233;8,13,254,223,167,212;9,13,255,228,180,208;10,13,255,230,183,215;11,13,254,230,186,221;12,13,254,233,190,221;13,13,254,232,191,217;14,13,255,233,193,218;15,13,255,232,187,225;16,13,255,228,174,229;17,13,255,227,174,219;18,13,254,224,168,221;19,13,254,219,155,207;20,13,255,205,103,204;21,13,255,161,36,76;22,13,255,155,14,36;5,14,255,138,5,48;6,14,255,186,53,134;7,14,254,220,136,210;8,14,255,244,211,248;9,14,254,243,221,242;10,14,255,245,229,244;11,14,255,248,237,248;12,14,255,250,240,251;13,14,255,251,244,252;14,14,255,250,241,250;15,14,255,247,235,247;16,14,255,246,233,244;17,14,255,245,228,243;18,14,255,243,221,237;19,14,254,240,214,234;20,14,255,231,193,220;21,14,254,215,119,212;22,14,255,172,37,130;7,15,255,136,8,30;8,15,255,181,44,131;9,15,255,205,105,164;10,15,255,221,150,175;11,15,255,224,165,159;12,15,255,228,180,143;13,15,255,229,186,131;14,15,255,229,188,131;15,15,255,226,172,143;16,15,255,219,149,167;17,15,255,223,159,163;18,15,254,230,178,210;19,15,255,246,233,249;20,15,255,242,221,241;21,15,254,240,189,242;22,15,255,181,47,118;8,16,255,157,12,42;9,16,255,155,14,36;12,16,255,203,107,64;18,16,255,173,62,78;19,16,255,253,242,253;20,16,255,245,225,248;21,16,255,225,156,231;22,16,255,151,0,54;9,17,255,155,11,46;10,17,255,141,14,18;11,17,254,195,101,103;12,17,255,207,121,128;17,17,255,139,15,33;18,17,255,221,160,184;19,17,255,253,248,252;20,17,255,243,220,241;21,17,255,208,126,199;22,17,255,127,10,24;9,18,254,153,10,25;10,18,255,190,82,139;11,18,255,223,163,224;12,18,255,153,28,45;13,18,255,137,6,37;14,18,255,188,79,112;15,18,255,212,129,157;16,18,254,222,156,182;17,18,255,231,181,224;18,18,255,251,240,253;19,18,255,250,241,252;20,18,255,234,192,239;21,18,255,175,47,96;22,18,255,161,6,38;23,18,255,170,38,33;7,19,255,153,0,20;8,19,254,147,10,50;9,19,255,200,101,153;10,19,255,239,204,244;11,19,255,198,101,181;12,19,255,207,125,150;13,19,254,237,195,232;14,19,255,251,235,253;15,19,255,252,245,253;16,19,255,252,248,253;17,19,255,253,247,253;18,19,255,253,241,253;19,19,255,229,170,230;20,19,255,176,56,94;21,19,255,155,10,51;6,20,255,147,0,19;7,20,255,152,8,87;8,20,255,222,124,225;9,20,255,249,229,251;10,20,255,247,228,251;11,20,255,244,213,251;12,20,255,255,252,253;13,20,255,253,250,252;14,20,255,253,249,253;15,20,255,255,251,253;16,20,255,249,232,253;17,20,255,209,137,169;18,20,255,188,91,81;19,20,255,150,0,44;20,20,255,158,17,45;6,21,255,153,4,55;7,21,255,221,140,211;8,21,255,248,223,252;9,21,255,246,227,250;10,21,255,248,235,251;11,21,255,252,244,253;12,21,255,248,219,253;13,21,254,234,167,233;14,21,255,221,138,214;15,21,255,251,241,253;16,21,255,250,241,253;17,21,255,232,185,227;18,21,255,161,51,60;19,21,255,151,9,27;5,22,255,166,41,49;6,22,254,216,121,200;7,22,254,221,146,185;8,22,255,192,86,160;9,22,255,232,181,239;10,22,255,245,225,248;11,22,255,223,150,227;12,22,255,171,40,107;13,22,255,143,5,48;14,22,255,144,5,44;15,22,255,184,69,133;16,22,255,240,202,248;17,22,255,247,231,249;18,22,255,223,168,213;19,22,255,164,38,87;20,22,255,166,38,46;6,23,255,127,10,24;7,23,255,140,6,38;8,23,255,209,126,179;9,23,255,237,204,239;10,23,255,216,137,201;11,23,255,148,8,60;12,23,255,145,12,21;14,23,255,145,0,21;15,23,255,161,15,49;16,23,255,157,12,63;17,23,255,217,148,165;18,23,255,241,205,245;19,23,255,220,150,229;20,23,255,170,47,97;6,24,255,147,0,26;7,24,255,186,74,126;8,24,255,235,192,239;9,24,255,226,130,239;10,24,255,163,27,120;11,24,255,161,22,57;17,24,255,134,13,19;18,24,255,168,56,68;19,24,254,215,145,187;20,24,255,217,140,222;21,24,255,168,47,65;5,25,255,157,12,21;6,25,255,174,32,111;7,25,255,240,183,246;8,25,255,224,140,223;9,25,255,162,16,94;10,25,255,137,0,26;20,25,255,182,75,84;21,25,255,197,81,173;5,26,255,153,16,63;6,26,254,219,132,200;7,26,255,193,80,142;8,26,255,142,5,43;22,26,255,175,51,45;5,27,255,195,83,138;6,27,255,197,101,111;4,28,255,170,37,27;5,28,255,184,67,94;4,29,255,162,23,22;"
 
--- pass an "rbxassetid://..." string as `custom` to use an uploaded image instead
 local function makeLogo(parent, height, custom)
 	local width = math.floor(height * LOGO_W / LOGO_H + 0.5)
 	if custom then
@@ -416,9 +389,6 @@ local function makeLogo(parent, height, custom)
 	return holder
 end
 
-----------------------------------------------------------------------
--- Notifications
-----------------------------------------------------------------------
 local function measure(str, size, font, width)
 	local ok, v = pcall(function()
 		return TextService:GetTextSize(str, size, font, Vector2.new(width, 10000))
@@ -433,7 +403,6 @@ function Raijin:Notify(title, body, duration)
 	duration = duration or 4
 	body = body or ""
 
-	-- fixed size (measured), because scale-sized children inside auto-size frames blow up
 	local W = 290
 	local bodyH = body ~= "" and measure(body, 15, Enum.Font.Jura, W - 40).Y or 0
 	local H = 14 + 22 + (bodyH > 0 and bodyH + 4 or 0) + 16
@@ -480,9 +449,6 @@ function Raijin:Notify(title, body, duration)
 	end)
 end
 
-----------------------------------------------------------------------
--- Element base
-----------------------------------------------------------------------
 local Element = {}
 Element.__index = Element
 
@@ -518,6 +484,8 @@ function Element:Destroy()
 	if tab then
 		local i = table.find(tab.Focusables, self)
 		if i then table.remove(tab.Focusables, i) end
+		local j = table.find(tab.Rows, self)
+		if j then table.remove(tab.Rows, j) end
 	end
 	self.Root:Destroy()
 end
@@ -537,7 +505,6 @@ function Section:_order()
 	return self._o
 end
 
--- builds the row container, hover tint and controller focus ring shared by every element
 function Section:_base(kind, flag, opts, height)
 	opts = opts or {}
 	local root = new("Frame", {
@@ -548,34 +515,40 @@ function Section:_base(kind, flag, opts, height)
 	}, self.Body)
 
 	local hi = new("Frame", {
-		Name = "Focus",
-		Size = UDim2.new(1, 8, 1, -2),
-		Position = UDim2.fromOffset(-4, 1),
+		Name = "Hover",
+		Size = UDim2.new(1, 0, 1, -2),
+		Position = UDim2.fromOffset(0, 1),
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 	}, root)
-	skin(hi, "BackgroundColor3", "glow")
-	corner(hi, UDim.new(0, 5))
-	local hs = stroke(hi, "glow", 1)
+	skin(hi, "BackgroundColor3", "bone")
+	corner(hi, UDim.new(0, 8))
+	local hs = stroke(hi, "glow", 1.5)
 	hs.Transparency = 1
 
+	local body = new("Frame", {
+		Name = "Body", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+	}, root)
+	padding(body, 14, 0, 14, 0)
+
 	local el = setmetatable({
-		Kind = kind, Flag = flag, Root = root, Section = self, Opts = opts,
+		Kind = kind, Flag = flag, Root = root, Body = body, Section = self, Opts = opts,
 		Listeners = {}, Column = self.Column,
 		Config = opts.Config ~= false and flag ~= nil,
 		_hi = hi, _focusStroke = hs,
 	}, Element)
 
-	root.MouseEnter:Connect(function() if hi.Parent then tween(hi, 0.2, { BackgroundTransparency = 0.94 }) end end)
-	root.MouseLeave:Connect(function() if hi.Parent then tween(hi, 0.2, { BackgroundTransparency = 1 }) end end)
-
 	if opts.Focusable ~= false then table.insert(self.Tab.Focusables, el) end
+	if opts.Hover ~= false then table.insert(self.Tab.Rows, el) end
 	return el
 end
 
-----------------------------------------------------------------------
--- Keybind (standalone row, or attached to a toggle)
-----------------------------------------------------------------------
+function Element:_setHover(on)
+	if self._hi and self._hi.Parent then
+		tween(self._hi, 0.18, { BackgroundTransparency = on and 0.95 or 1 })
+	end
+end
+
 local MODES = { "Toggle", "Hold", "Always" }
 
 local function setupKeybind(el, host, xOffset)
@@ -587,32 +560,32 @@ local function setupKeybind(el, host, xOffset)
 	el._keyListeners = {}
 
 	local box = new("Frame", {
-		Size = UDim2.fromOffset(0, 22), AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, 28), AutomaticSize = Enum.AutomaticSize.X,
 		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, xOffset, 0.5, 0),
 		BackgroundTransparency = 1, ZIndex = 3,
 	}, host)
 	new("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8),
+		FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 12),
 		HorizontalAlignment = Enum.HorizontalAlignment.Right,
 		VerticalAlignment = Enum.VerticalAlignment.Center,
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	}, box)
 
-	local modeLabel = text(box, "", 12, "dim", nil, Enum.TextXAlignment.Right)
-	modeLabel.Size = UDim2.fromOffset(0, 22)
+	local modeLabel = text(box, "", 13, "dim", nil, Enum.TextXAlignment.Right)
+	modeLabel.Size = UDim2.fromOffset(0, 28)
 	modeLabel.AutomaticSize = Enum.AutomaticSize.X
 	modeLabel.ZIndex = 3
 	modeLabel.LayoutOrder = 1
 
 	local chip = new("TextButton", {
-		Size = UDim2.fromOffset(0, 22), AutomaticSize = Enum.AutomaticSize.X,
-		BackgroundTransparency = 1, Text = "", TextSize = 12, Font = Enum.Font.Jura,
+		Size = UDim2.fromOffset(0, 28), AutomaticSize = Enum.AutomaticSize.X,
+		BackgroundTransparency = 1, Text = "", TextSize = 14, Font = Enum.Font.Jura,
 		ZIndex = 3, LayoutOrder = 2,
 	}, box)
 	skin(chip, "TextColor3", "bone")
-	corner(chip, UDim.new(0, 4))
+	corner(chip, UDim.new(0, 7))
 	local chipStroke = stroke(chip, "line", 1)
-	padding(chip, 8, 0, 8, 0)
+	padding(chip, 12, 0, 12, 0)
 
 	local function draw()
 		local binding = Raijin.Binding == el
@@ -687,30 +660,26 @@ local function setupKeybind(el, host, xOffset)
 	table.insert(Raijin._keybinds, el)
 end
 
-----------------------------------------------------------------------
--- Toggle: animated checkbox
-----------------------------------------------------------------------
 function Section:AddToggle(flag, opts)
 	opts = opts or {}
-	local el = self:_base("Toggle", flag, opts, 36)
+	local el = self:_base("Toggle", flag, opts, 42)
 	el.Value = opts.Default == true
 
-	local name = text(el.Root, opts.Name or flag or "toggle", 17, "dim")
-	name.Size = UDim2.new(1, -44, 1, 0)
-
 	local click = new("TextButton", {
-		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "",
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", ZIndex = 0,
 	}, el.Root)
+
+	local name = text(el.Body, opts.Name or flag or "toggle", 17, "dim")
+	name.Size = UDim2.new(1, -48, 1, 0)
 
 	local box = new("Frame", {
 		Size = UDim2.fromOffset(22, 22), AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -2, 0.5, 0), BorderSizePixel = 0,
-	}, el.Root)
+		Position = UDim2.new(1, 0, 0.5, 0), BorderSizePixel = 0,
+	}, el.Body)
 	corner(box, UDim.new(0, 6))
 	local boxStroke = stroke(box, "line", 1.5)
 	local boxScale = new("UIScale", { Scale = 1 }, box)
 
-	-- the check is two rounded bars that grow in one after the other
 	local function arm(cx, cy, rot)
 		local b = new("Frame", {
 			Size = UDim2.fromOffset(0, 3), AnchorPoint = Vector2.new(0.5, 0.5),
@@ -756,7 +725,6 @@ function Section:AddToggle(flag, opts)
 		if v == self.Value then return end
 		self.Value = v
 		draw(true)
-		Raijin:_refreshSpine()
 		if not silent then self:_fire(v) end
 	end
 	function el:Serialize() return self.Value end
@@ -768,7 +736,7 @@ function Section:AddToggle(flag, opts)
 			Kind = "Keybind", Flag = kflag, Root = self.Root, Section = self.Section, Opts = kopts,
 			Listeners = {}, Config = kopts.Config ~= false and kflag ~= nil,
 		}, Element)
-		setupKeybind(kb, self.Root, -38)
+		setupKeybind(kb, self.Body, -40)
 		register(kb)
 		self.Keybind = kb
 		self.Alt = function() kb:StartBinding() end
@@ -784,9 +752,6 @@ function Section:AddToggle(flag, opts)
 	return el
 end
 
-----------------------------------------------------------------------
--- Slider
-----------------------------------------------------------------------
 function Section:AddSlider(flag, opts)
 	opts = opts or {}
 	local min, max = opts.Min or 0, opts.Max or 100
@@ -794,24 +759,35 @@ function Section:AddSlider(flag, opts)
 	local dec = decimalsOf(inc)
 	local suffix = opts.Suffix or ""
 
-	local el = self:_base("Slider", flag, opts, 58)
+	local el = self:_base("Slider", flag, opts, 64)
 	el.Value = math.clamp(roundTo(opts.Default or min, inc), min, max)
 
-	local name = text(el.Root, opts.Name or flag or "slider", 17, "dim")
-	name.Size = UDim2.new(0.6, 0, 0, 32)
-	local value = text(el.Root, "", 17, "bone", nil, Enum.TextXAlignment.Right)
-	value.Size = UDim2.new(0.4, 0, 0, 32)
-	value.AnchorPoint = Vector2.new(1, 0)
-	value.Position = UDim2.fromScale(1, 0)
+	local name = text(el.Body, opts.Name or flag or "slider", 17, "dim")
+	name.Size = UDim2.new(0.5, 0, 0, 38)
+
+	local editing = false
+	local value = new("TextBox", {
+		Size = UDim2.fromOffset(0, 28), AutomaticSize = Enum.AutomaticSize.X,
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 5),
+		BackgroundTransparency = 0, BorderSizePixel = 0, Text = "", TextSize = 16,
+		Font = Enum.Font.Jura, TextXAlignment = Enum.TextXAlignment.Center, ClearTextOnFocus = false,
+	}, el.Body)
+	skin(value, "TextColor3", "bone")
+	skin(value, "BackgroundColor3", "ink")
+	new("UISizeConstraint", { MinSize = Vector2.new(60, 28) }, value)
+	corner(value, UDim.new(0, 7))
+	local valueStroke = stroke(value, "line", 1)
+	padding(value, 10, 0, 10, 0)
+	local function fmt(v) return string.format("%." .. dec .. "f", v) end
 
 	local track = new("Frame", {
-		Size = UDim2.new(1, 0, 0, 3), Position = UDim2.fromOffset(0, 44), BorderSizePixel = 0,
-	}, el.Root)
+		Size = UDim2.new(1, 0, 0, 3), Position = UDim2.fromOffset(0, 49), BorderSizePixel = 0,
+	}, el.Body)
 	skin(track, "BackgroundColor3", "line")
 	local fill = new("Frame", { Size = UDim2.fromScale(0, 1), BorderSizePixel = 0 }, track)
 	skin(fill, "BackgroundColor3", "glow")
 	local bead = new("Frame", {
-		Size = UDim2.fromOffset(12, 12), AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(14, 14), AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0, 0.5), BorderSizePixel = 0, ZIndex = 2,
 	}, track)
 	skin(bead, "BackgroundColor3", "bone")
@@ -821,7 +797,7 @@ function Section:AddSlider(flag, opts)
 		local a = (el.Value - min) / math.max(max - min, 1e-9)
 		apply(fill, { Size = UDim2.fromScale(a, 1) }, animate, 0.12)
 		apply(bead, { Position = UDim2.fromScale(a, 0.5) }, animate, 0.12)
-		value.Text = string.format("%." .. dec .. "f", el.Value) .. suffix
+		if not editing then value.Text = fmt(el.Value) .. suffix end
 	end
 	el._redraw = function() draw(false) end
 	draw(false)
@@ -837,10 +813,36 @@ function Section:AddSlider(flag, opts)
 	function el:Serialize() return self.Value end
 	function el:Deserialize(v) self:Set(v) end
 
+	function el:SetFromText(str)
+		local n = tonumber(tostring(str):match("^%s*(-?%d*%.?%d+)"))
+		if n then self:Set(n) end
+		draw(false)
+	end
+
+	value.Focused:Connect(function()
+		editing = true
+		value.Text = fmt(el.Value)
+		tween(valueStroke, 0.2, { Color = Raijin.Theme.glow })
+		value.CursorPosition = #value.Text + 1
+		value.SelectionStart = 1
+	end)
+	value:GetPropertyChangedSignal("Text"):Connect(function()
+		if not editing then return end
+		local cleaned = value.Text:gsub("[^%d%.%-]", "")
+		if cleaned ~= value.Text then value.Text = cleaned end
+	end)
+	value.FocusLost:Connect(function()
+		editing = false
+		tween(valueStroke, 0.2, { Color = Raijin.Theme.line })
+		el:SetFromText(value.Text)
+	end)
+	el.Box = value
+	el.Alt = function() value:CaptureFocus() end
+
 	local hit = new("TextButton", {
-		Size = UDim2.new(1, 0, 0, 28), Position = UDim2.fromOffset(0, 30),
+		Size = UDim2.new(1, 0, 0, 28), Position = UDim2.fromOffset(0, 36),
 		BackgroundTransparency = 1, Text = "",
-	}, el.Root)
+	}, el.Body)
 
 	local function fromX(x)
 		local a = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
@@ -874,12 +876,9 @@ function Section:AddSlider(flag, opts)
 	return el
 end
 
-----------------------------------------------------------------------
--- Dropdown (inline accordion, single or multi select)
-----------------------------------------------------------------------
 function Section:AddDropdown(flag, opts)
 	opts = opts or {}
-	local ROW, OPT = 38, 30
+	local ROW, OPT, GAP = 46, 34, 4
 	local multi = opts.Multi == true
 	local maxVisible = opts.MaxVisible or 5
 	local options = opts.Options or {}
@@ -887,7 +886,7 @@ function Section:AddDropdown(flag, opts)
 	local el = self:_base("Dropdown", flag, opts, ROW)
 	el.Root.ClipsDescendants = true
 	el._hi.Size = UDim2.new(1, 0, 0, ROW - 2)
-	el._hi.Position = UDim2.fromOffset(0, 1)
+	el._hoverH = ROW
 	el.Multi = multi
 
 	if multi then
@@ -897,18 +896,25 @@ function Section:AddDropdown(flag, opts)
 		el.Value = opts.Default
 	end
 
-	local name = text(el.Root, opts.Name or flag or "dropdown", 17, "dim")
-	name.Size = UDim2.new(0.5, 0, 0, ROW)
-	local summary = text(el.Root, "", 15, "bone", nil, Enum.TextXAlignment.Right)
-	summary.Size = UDim2.new(0.5, -24, 0, ROW)
-	summary.AnchorPoint = Vector2.new(1, 0)
-	summary.Position = UDim2.new(1, -20, 0, 0)
+	local name = text(el.Body, opts.Name or flag or "dropdown", 17, "dim")
+	name.Size = UDim2.new(0.42, 0, 0, ROW)
 
-	-- plus sign that opens into a minus: two hairlines
+	local field = new("TextButton", {
+		Size = UDim2.new(0.58, 0, 0, 34), AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0, ROW / 2), Text = "", BorderSizePixel = 0,
+	}, el.Body)
+	skin(field, "BackgroundColor3", "ink")
+	corner(field, UDim.new(0, 8))
+	local fieldStroke = stroke(field, "line", 1)
+
+	local summary = text(field, "", 15, "bone")
+	summary.Size = UDim2.new(1, -44, 1, 0)
+	summary.Position = UDim2.fromOffset(14, 0)
+
 	local mark = new("Frame", {
 		Size = UDim2.fromOffset(10, 10), AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -4, 0, ROW / 2), BackgroundTransparency = 1,
-	}, el.Root)
+		Position = UDim2.new(1, -16, 0.5, 0), BackgroundTransparency = 1,
+	}, field)
 	local barH = new("Frame", {
 		Size = UDim2.new(1, 0, 0, 2), AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5), BorderSizePixel = 0,
@@ -920,15 +926,19 @@ function Section:AddDropdown(flag, opts)
 	}, mark)
 	skin(barV, "BackgroundColor3", "dim")
 
-	local head = new("TextButton", {
-		Size = UDim2.new(1, 0, 0, ROW), BackgroundTransparency = 1, Text = "",
-	}, el.Root)
+	local listBox = new("Frame", {
+		Position = UDim2.fromOffset(0, ROW + GAP), Size = UDim2.new(1, 0, 0, 8),
+		BorderSizePixel = 0, ClipsDescendants = true, Visible = false,
+	}, el.Body)
+	skin(listBox, "BackgroundColor3", "ink")
+	corner(listBox, UDim.new(0, 8))
+	stroke(listBox, "line", 1)
 
 	local list = new("ScrollingFrame", {
-		Position = UDim2.fromOffset(0, ROW), BackgroundTransparency = 1, BorderSizePixel = 0,
-		ScrollBarThickness = 2, CanvasSize = UDim2.new(),
-		AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
-	}, el.Root)
+		Size = UDim2.new(1, -10, 1, -10), Position = UDim2.fromOffset(5, 5),
+		BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2,
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	}, listBox)
 	skin(list, "ScrollBarImageColor3", "glow")
 	new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, list)
 
@@ -941,6 +951,7 @@ function Section:AddDropdown(flag, opts)
 	end
 
 	local function listHeight() return math.min(#options, maxVisible) * OPT end
+	local function openHeight() return ROW + GAP + listHeight() + 10 + 8 end
 
 	local function paint()
 		for i, b in ipairs(buttons) do
@@ -950,13 +961,17 @@ function Section:AddDropdown(flag, opts)
 			local focused = open and Raijin.PadMode and Raijin.NavLock and i == cursor
 			b.btn.BackgroundTransparency = focused and 0.9 or 1
 		end
+		local text_
 		if multi then
 			local n = 0
 			for _ in pairs(el.Value) do n += 1 end
-			summary.Text = n == 0 and "none" or (n == 1 and el:Get()[1] or (n .. " selected"))
+			text_ = n == 0 and "none" or (n == 1 and el:Get()[1] or (n .. " selected"))
 		else
-			summary.Text = el.Value or "none"
+			text_ = el.Value or "none"
 		end
+		summary.Text = text_
+		summary.TextColor3 = text_ == "none" and Raijin.Theme.dim or Raijin.Theme.bone
+		fieldStroke.Color = open and Raijin.Theme.glow or Raijin.Theme.line
 	end
 
 	local function rebuild()
@@ -966,21 +981,25 @@ function Section:AddDropdown(flag, opts)
 			local btn = new("TextButton", {
 				Size = UDim2.new(1, -4, 0, OPT), BackgroundTransparency = 1, Text = "", LayoutOrder = i,
 			}, list)
-			skin(btn, "BackgroundColor3", "glow")
-			corner(btn, UDim.new(0, 4))
+			skin(btn, "BackgroundColor3", "bone")
+			corner(btn, UDim.new(0, 6))
 			local bead = new("Frame", {
-				Size = UDim2.fromOffset(5, 5), AnchorPoint = Vector2.new(0, 0.5),
-				Position = UDim2.new(0, 6, 0.5, 0), BorderSizePixel = 0, BackgroundTransparency = 1,
+				Size = UDim2.fromOffset(6, 6), AnchorPoint = Vector2.new(0, 0.5),
+				Position = UDim2.new(0, 10, 0.5, 0), BorderSizePixel = 0, BackgroundTransparency = 1,
 			}, btn)
 			skin(bead, "BackgroundColor3", "glow")
 			corner(bead, UDim.new(1, 0))
-			local lbl = text(btn, tostring(optName), 15, "dim")
-			lbl.Size = UDim2.new(1, -24, 1, 0)
-			lbl.Position = UDim2.fromOffset(20, 0)
+			local lbl = text(btn, tostring(optName), 16, "dim")
+			lbl.Size = UDim2.new(1, -34, 1, 0)
+			lbl.Position = UDim2.fromOffset(26, 0)
 			table.insert(buttons, { btn = btn, label = lbl, bead = bead, name = optName })
+			btn.MouseEnter:Connect(function()
+				if not Raijin.PadMode then btn.BackgroundTransparency = 0.93 end
+			end)
+			btn.MouseLeave:Connect(paint)
 			btn.MouseButton1Click:Connect(function() el._choose(optName) end)
 		end
-		list.Size = UDim2.new(1, 0, 0, listHeight())
+		listBox.Size = UDim2.new(1, 0, 0, listHeight() + 10)
 		paint()
 	end
 
@@ -991,11 +1010,11 @@ function Section:AddDropdown(flag, opts)
 		return out
 	end
 
-	local lock -- controller handlers while open
+	local lock
 	local function setOpen(v)
 		open = v
-		list.Visible = true
-		tween(el.Root, 0.3, { Size = UDim2.new(1, 0, 0, ROW + (v and listHeight() + 6 or 0)) })
+		listBox.Visible = true
+		tween(el.Root, 0.3, { Size = UDim2.new(1, 0, 0, v and openHeight() or ROW) })
 		tween(barV, 0.3, { BackgroundTransparency = v and 1 or 0 })
 		if v then
 			Raijin.NavLock = lock
@@ -1010,7 +1029,7 @@ function Section:AddDropdown(flag, opts)
 		end
 		paint()
 		if not v then
-			task.delay(0.3, function() if not open then list.Visible = false end end)
+			task.delay(0.3, function() if not open then listBox.Visible = false end end)
 		end
 	end
 
@@ -1029,10 +1048,10 @@ function Section:AddDropdown(flag, opts)
 	local function moveCursor(d)
 		cursor = math.clamp(cursor + d, 1, math.max(#options, 1))
 		paint()
-		local b = buttons[cursor]
-		if b then
+		if buttons[cursor] then
 			local y = (cursor - 1) * OPT
-			if y < list.CanvasPosition.Y then list.CanvasPosition = Vector2.new(0, y)
+			if y < list.CanvasPosition.Y then
+				list.CanvasPosition = Vector2.new(0, y)
 			elseif y + OPT > list.CanvasPosition.Y + list.AbsoluteSize.Y then
 				list.CanvasPosition = Vector2.new(0, y + OPT - list.AbsoluteSize.Y)
 			end
@@ -1068,7 +1087,7 @@ function Section:AddDropdown(flag, opts)
 			self.Value = nil
 		end
 		rebuild()
-		if open then tween(el.Root, 0.2, { Size = UDim2.new(1, 0, 0, ROW + listHeight() + 6) }) end
+		if open then tween(el.Root, 0.2, { Size = UDim2.new(1, 0, 0, openHeight()) }) end
 		if self.Flag then Raijin.Flags[self.Flag] = self:Get() end
 	end
 
@@ -1077,7 +1096,7 @@ function Section:AddDropdown(flag, opts)
 
 	el._redraw = paint
 	el.Activate = function() setOpen(not open) end
-	head.MouseButton1Click:Connect(el.Activate)
+	field.MouseButton1Click:Connect(el.Activate)
 
 	rebuild()
 	register(el)
@@ -1085,33 +1104,27 @@ function Section:AddDropdown(flag, opts)
 	return el
 end
 
-----------------------------------------------------------------------
--- Keybind row
-----------------------------------------------------------------------
 function Section:AddKeybind(flag, opts)
 	opts = opts or {}
-	local el = self:_base("Keybind", flag, opts, 36)
-	local name = text(el.Root, opts.Name or flag or "keybind", 17, "dim")
-	name.Size = UDim2.new(1, -130, 1, 0)
-	setupKeybind(el, el.Root, -2)
+	local el = self:_base("Keybind", flag, opts, 42)
+	local name = text(el.Body, opts.Name or flag or "keybind", 17, "dim")
+	name.Size = UDim2.new(1, -160, 1, 0)
+	setupKeybind(el, el.Body, 0)
 	el.Activate = function() el:StartBinding() end
 	el.Cycle = function() el:CycleMode() end
 	register(el)
 	return el
 end
 
-----------------------------------------------------------------------
--- Button
-----------------------------------------------------------------------
 function Section:AddButton(opts)
 	opts = opts or {}
-	local el = self:_base("Button", nil, opts, 42)
+	local el = self:_base("Button", nil, opts, 48)
 	local btn = new("TextButton", {
-		Size = UDim2.new(1, 0, 1, -6), Position = UDim2.fromOffset(0, 3), BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 1, -10), Position = UDim2.fromOffset(0, 5), BackgroundTransparency = 1,
 		Text = opts.Name or "button", TextSize = 16, Font = Enum.Font.Jura,
-	}, el.Root)
+	}, el.Body)
 	skin(btn, "TextColor3", "bone")
-	corner(btn, UDim.new(0, 4))
+	corner(btn, UDim.new(0, 8))
 	local s = stroke(btn, "line", 1)
 
 	function el:Get() return nil end
@@ -1126,29 +1139,29 @@ function Section:AddButton(opts)
 	return el
 end
 
-----------------------------------------------------------------------
--- Textbox
-----------------------------------------------------------------------
 function Section:AddTextbox(flag, opts)
 	opts = opts or {}
-	local el = self:_base("Textbox", flag, opts, 62)
+	local el = self:_base("Textbox", flag, opts, 80)
 	el.Value = opts.Default or ""
 
-	local name = text(el.Root, opts.Name or flag or "textbox", 17, "dim")
-	name.Size = UDim2.new(1, 0, 0, 30)
+	local name = text(el.Body, opts.Name or flag or "textbox", 17, "dim")
+	name.Size = UDim2.new(1, 0, 0, 36)
+
+	local field = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 36), Position = UDim2.fromOffset(0, 36), BorderSizePixel = 0,
+	}, el.Body)
+	skin(field, "BackgroundColor3", "ink")
+	corner(field, UDim.new(0, 8))
+	local fieldStroke = stroke(field, "line", 1)
 
 	local box = new("TextBox", {
-		Size = UDim2.new(1, 0, 0, 24), Position = UDim2.fromOffset(0, 32), BackgroundTransparency = 1,
+		Size = UDim2.new(1, -28, 1, 0), Position = UDim2.fromOffset(14, 0), BackgroundTransparency = 1,
 		Text = el.Value, PlaceholderText = opts.Placeholder or "type here", TextSize = 16,
 		Font = Enum.Font.Jura, TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false,
 		ClipsDescendants = true,
-	}, el.Root)
+	}, field)
 	skin(box, "TextColor3", "bone")
 	skin(box, "PlaceholderColor3", "dim")
-	local line = new("Frame", {
-		Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, 0), BorderSizePixel = 0,
-	}, box)
-	skin(line, "BackgroundColor3", "line")
 
 	function el:Get() return self.Value end
 	function el:Set(v, silent)
@@ -1161,9 +1174,9 @@ function Section:AddTextbox(flag, opts)
 	function el:Serialize() return self.Value end
 	function el:Deserialize(v) self:Set(v) end
 
-	box.Focused:Connect(function() tween(line, 0.2, { BackgroundColor3 = Raijin.Theme.glow }) end)
+	box.Focused:Connect(function() tween(fieldStroke, 0.2, { Color = Raijin.Theme.glow }) end)
 	box.FocusLost:Connect(function(enter)
-		tween(line, 0.2, { BackgroundColor3 = Raijin.Theme.line })
+		tween(fieldStroke, 0.2, { Color = Raijin.Theme.line })
 		el.Value = box.Text
 		el:_fire(box.Text, enter)
 	end)
@@ -1174,14 +1187,13 @@ function Section:AddTextbox(flag, opts)
 	return el
 end
 
-----------------------------------------------------------------------
--- Label + divider
-----------------------------------------------------------------------
 function Section:AddLabel(str, opts)
 	opts = opts or {}
 	opts.Focusable = false
+	opts.Hover = false
 	local el = self:_base("Label", nil, opts, 0)
 	el._hi:Destroy()
+	el.Body:Destroy()
 	el._focusStroke = nil
 	el.Root.AutomaticSize = Enum.AutomaticSize.Y
 	el.Root.Size = UDim2.new(1, 0, 0, 0)
@@ -1190,7 +1202,7 @@ function Section:AddLabel(str, opts)
 	l.AutomaticSize = Enum.AutomaticSize.Y
 	l.TextWrapped = true
 	l.TextTruncate = Enum.TextTruncate.None
-	padding(l, 0, 4, 0, 4)
+	padding(l, 14, 6, 14, 6)
 	function el:Get() return l.Text end
 	function el:Set(t) l.Text = t end
 	register(el)
@@ -1198,19 +1210,16 @@ function Section:AddLabel(str, opts)
 end
 
 function Section:AddDivider()
-	local el = self:_base("Divider", nil, { Focusable = false }, 12)
+	local el = self:_base("Divider", nil, { Focusable = false, Hover = false }, 16)
 	local line = new("Frame", {
 		Size = UDim2.new(1, 0, 0, 1), Position = UDim2.fromScale(0, 0.5), BorderSizePixel = 0,
-	}, el.Root)
+	}, el.Body)
 	skin(line, "BackgroundColor3", "line")
 	function el:Get() return nil end
 	register(el)
 	return el
 end
 
-----------------------------------------------------------------------
--- Tab
-----------------------------------------------------------------------
 local Tab = {}
 Tab.__index = Tab
 
@@ -1227,19 +1236,19 @@ function Tab:AddSection(name, side)
 	skin(frame, "BackgroundColor3", "raise")
 	corner(frame, UDim.new(0, 6))
 	stroke(frame, "line", 1)
-	padding(frame, 14, 10, 14, 14)
-	new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, frame)
+	padding(frame, 8, 10, 8, 12)
+	new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, frame)
 
 	local title = text(frame, name, 14, "dim")
-	title.Size = UDim2.new(1, 0, 0, 28)
+	title.Size = UDim2.new(1, 0, 0, 30)
 	title.LayoutOrder = 0
+	padding(title, 14, 0, 0, 0)
 
 	local section = setmetatable({ Tab = self, Body = frame, Column = col, _o = 0 }, Section)
 	table.insert(self.Sections, section)
 	return section
 end
 
--- focusable elements in reading order: left column top-down, then right column
 function Tab:_focusList()
 	local out = {}
 	for _, el in ipairs(self.Focusables) do
@@ -1254,9 +1263,6 @@ function Tab:_focusList()
 	return out
 end
 
-----------------------------------------------------------------------
--- Window
-----------------------------------------------------------------------
 local Window = {}
 Window.__index = Window
 
@@ -1276,7 +1282,7 @@ local SINK_KEYS = {
 	Enum.KeyCode.DPadLeft, Enum.KeyCode.DPadRight, Enum.KeyCode.Thumbstick1,
 }
 
-local held = {} -- controller direction repeat: key -> { dir, t, last }
+local held = {}
 
 function Raijin:CreateWindow(cfg)
 	cfg = cfg or {}
@@ -1297,7 +1303,6 @@ function Raijin:CreateWindow(cfg)
 	}, playerGui)
 	win.Gui = gui
 
-	-- notification stack
 	local holder = new("Frame", {
 		Size = UDim2.new(0, 290, 1, -40), AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.new(1, -20, 0, 20), BackgroundTransparency = 1,
@@ -1308,14 +1313,10 @@ function Raijin:CreateWindow(cfg)
 	}, holder)
 	Raijin._notifHolder = holder
 
-	-- a Modal button frees the mouse when the game locks it (shift lock / first person)
 	win.Modal = new("TextButton", {
 		Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1, Text = "", Modal = true, Visible = false,
 	}, gui)
 
-	----------------------------------------------------------------
-	-- frame
-	----------------------------------------------------------------
 	local frame = new("CanvasGroup", {
 		Name = "Window", Size = UDim2.fromOffset(W, H), AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5), BorderSizePixel = 0, GroupTransparency = 1, Visible = false,
@@ -1326,17 +1327,11 @@ function Raijin:CreateWindow(cfg)
 	win.Frame = frame
 	win.Scale = new("UIScale", { Scale = 0.94 }, frame)
 
-	win.Spine = new("Frame", {
-		Size = UDim2.new(0, 2, 0, 0), AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.new(0, 0, 0.5, 0), BorderSizePixel = 0, ZIndex = 10,
-	}, frame)
-	skin(win.Spine, "BackgroundColor3", "glow")
-
-	-- header (drag handle)
 	local header = new("Frame", {
 		Size = UDim2.new(1, 0, 0, HEAD_H), BackgroundTransparency = 1, Active = true,
 	}, frame)
-	local logo = makeLogo(header, 34, cfg.Logo)
+	local logoAsset = self:ResolveLogo(cfg.Logo)
+	local logo = makeLogo(header, 34, logoAsset)
 	logo.AnchorPoint = Vector2.new(0, 0.5)
 	logo.Position = UDim2.new(0, 20, 0.5, 0)
 	local title = text(header, cfg.Title or "raijin", 17, "bone", Enum.Font.Michroma)
@@ -1372,7 +1367,6 @@ function Raijin:CreateWindow(cfg)
 		end)
 	end)
 
-	-- tab rail
 	local rail = new("Frame", {
 		Size = UDim2.new(0, RAIL_W, 1, -HEAD_H - FOOT_H), Position = UDim2.fromOffset(0, HEAD_H),
 		BackgroundTransparency = 1,
@@ -1400,30 +1394,47 @@ function Raijin:CreateWindow(cfg)
 	win.Footer.AnchorPoint = Vector2.new(1, 1)
 	win.Footer.Position = UDim2.new(1, -16, 1, 0)
 
-	----------------------------------------------------------------
-	-- orb launcher
-	----------------------------------------------------------------
-	if cfg.Orb ~= false then
+	local showMobile = cfg.MobileButton == true
+		or (cfg.MobileButton ~= false and UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled)
+	if showMobile then
+		local SIZE = 60
 		local orb = new("TextButton", {
-			Size = UDim2.fromOffset(58, 58), AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.new(0, 24, 0.5, 0), Text = "",
+			Size = UDim2.fromOffset(SIZE, SIZE), Position = UDim2.new(0, 24, 0.5, -SIZE / 2), Text = "",
 		}, gui)
 		skin(orb, "BackgroundColor3", "ink")
 		corner(orb, UDim.new(0, 16))
 		win.OrbStroke = stroke(orb, "line", 1.5)
-		local mark = makeLogo(orb, 36, cfg.Logo)
+		local mark = makeLogo(orb, 38, logoAsset)
 		mark.AnchorPoint = Vector2.new(0.5, 0.5)
 		mark.Position = UDim2.fromScale(0.5, 0.5)
 		local pop = new("UIScale", { Scale = 1 }, orb)
-		win.OrbScale = pop
-		orb.MouseButton1Click:Connect(function() win:Toggle() end)
-		orb.MouseEnter:Connect(function()
-			tween(pop, 0.2, { Scale = 1.06 })
-			if not win.Open then tween(win.OrbStroke, 0.2, { Color = Raijin.Theme.dim }) end
-		end)
-		orb.MouseLeave:Connect(function()
-			tween(pop, 0.2, { Scale = 1 })
-			if not win.Open then tween(win.OrbStroke, 0.2, { Color = Raijin.Theme.line }) end
+
+		orb.InputBegan:Connect(function(input)
+			local t = input.UserInputType
+			if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+			local dragged = false
+			local startAbs, startInput = orb.AbsolutePosition, input.Position
+			tween(pop, 0.1, { Scale = 0.92 })
+			local moveConn, endConn
+			moveConn = UserInputService.InputChanged:Connect(function(i)
+				if i.UserInputType ~= Enum.UserInputType.MouseMovement and i.UserInputType ~= Enum.UserInputType.Touch then return end
+				local dx, dy = i.Position.X - startInput.X, i.Position.Y - startInput.Y
+				if not dragged and math.sqrt(dx * dx + dy * dy) > 8 then dragged = true end
+				if dragged then
+					local vp = gui.AbsoluteSize
+					orb.Position = UDim2.fromOffset(
+						math.clamp(startAbs.X + dx, 0, math.max(vp.X - SIZE, 0)),
+						math.clamp(startAbs.Y + dy, 0, math.max(vp.Y - SIZE, 0))
+					)
+				end
+			end)
+			endConn = UserInputService.InputEnded:Connect(function(i)
+				if i.UserInputType ~= t then return end
+				moveConn:Disconnect()
+				endConn:Disconnect()
+				tween(pop, 0.25, { Scale = 1 }, Enum.EasingStyle.Back)
+				if not dragged then win:Toggle() end
+			end)
 		end)
 	end
 
@@ -1433,12 +1444,11 @@ function Raijin:CreateWindow(cfg)
 	return win
 end
 
-----------------------------------------------------------------------
--- Window: open / close / footer / tabs
-----------------------------------------------------------------------
 function Window:_refreshFooter()
 	if Raijin.PadMode then
-		self.Footer.Text = "A select    X rebind    Y mode    LB RB tabs    B close"
+		self.Footer.Text = "A select    X rebind or type    Y mode    LB RB tabs    B close"
+	elseif UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then
+		self.Footer.Text = "tap the logo button to open or close"
 	else
 		self.Footer.Text = keyDisplay(self.MenuKey) .. " toggles the menu"
 	end
@@ -1460,6 +1470,10 @@ function Window:SetOpen(open)
 		if Raijin.NavLock and Raijin.NavLock.Back then Raijin.NavLock.Back() end
 		Raijin.NavLock = nil
 		if Raijin.Binding then Raijin.Binding:StopBinding() end
+		if self.Hovered then
+			self.Hovered:_setHover(false)
+			self.Hovered = nil
+		end
 		tween(self.Frame, 0.2, { GroupTransparency = 1 })
 		tween(self.Scale, 0.25, { Scale = self:_targetScale() * 0.96 })
 		self.Modal.Visible = false
@@ -1475,7 +1489,6 @@ end
 
 function Window:Toggle() self:SetOpen(not self.Open) end
 
--- user scale x an automatic shrink so the window always fits small screens
 function Window:_targetScale()
 	local fit = 1
 	local cam = workspace.CurrentCamera
@@ -1489,6 +1502,34 @@ end
 function Window:SetScale(s)
 	self.UserScale = s
 	if self.Open then tween(self.Scale, 0.2, { Scale = self:_targetScale() }) end
+end
+
+function Window:_updateHover()
+	local tab = self.CurrentTab
+	local target
+	if self.Open and tab and not Raijin.PadMode then
+		local pos = UserInputService:GetMouseLocation()
+		local page = tab.Page
+		local pp, ps = page.AbsolutePosition, page.AbsoluteSize
+		if pos.X >= pp.X and pos.X <= pp.X + ps.X and pos.Y >= pp.Y and pos.Y <= pp.Y + ps.Y then
+			for _, el in ipairs(tab.Rows) do
+				local r = el.Root
+				if r.Parent and r.Visible then
+					local p, sz = r.AbsolutePosition, r.AbsoluteSize
+					local h = el._hoverH and el._hoverH * self.Scale.Scale or sz.Y
+					if pos.X >= p.X and pos.X <= p.X + sz.X and pos.Y >= p.Y and pos.Y <= p.Y + h then
+						target = el
+						break
+					end
+				end
+			end
+		end
+	end
+	if target ~= self.Hovered then
+		if self.Hovered then self.Hovered:_setHover(false) end
+		self.Hovered = target
+		if target then target:_setHover(true) end
+	end
 end
 
 function Window:_styleTabs(animate)
@@ -1506,6 +1547,10 @@ end
 function Window:SelectTab(tab)
 	if self.CurrentTab == tab then return end
 	self:_setFocus(nil)
+	if self.Hovered then
+		self.Hovered:_setHover(false)
+		self.Hovered = nil
+	end
 	self.CurrentTab = tab
 	for _, t in ipairs(self.Tabs) do t.Page.Visible = t == tab end
 	self:_styleTabs(true)
@@ -1551,7 +1596,7 @@ function Window:AddTab(name)
 
 	local tab = setmetatable({
 		Name = name, Window = self, Button = btn, Page = page,
-		Left = column(1), Right = column(2), Sections = {}, Focusables = {},
+		Left = column(1), Right = column(2), Sections = {}, Focusables = {}, Rows = {},
 	}, Tab)
 	table.insert(self.Tabs, tab)
 	btn.MouseButton1Click:Connect(function() self:SelectTab(tab) end)
@@ -1566,9 +1611,6 @@ function Window:_cycleTab(step)
 	if target then self:SelectTab(target) end
 end
 
-----------------------------------------------------------------------
--- Window: controller focus + navigation
-----------------------------------------------------------------------
 function Window:_scrollTo(el)
 	local page = self.CurrentTab and self.CurrentTab.Page
 	if not page then return end
@@ -1599,7 +1641,7 @@ end
 function Window:_onPadMode()
 	if self.Focused then self.Focused:SetFocused(Raijin.PadMode) end
 	self:_refreshFooter()
-	for _, redraw in ipairs(Raijin._redraws) do pcall(redraw) end -- repaints dropdown cursors
+	for _, redraw in ipairs(Raijin._redraws) do pcall(redraw) end
 	if Raijin.PadMode and self.Open and not self.Focused then self:_moveFocus(1) end
 end
 
@@ -1637,7 +1679,6 @@ function Window:_padButton(kc)
 	elseif kc == Enum.KeyCode.ButtonR1 then self:_cycleTab(1) end
 end
 
--- returns true when the input was consumed by the menu
 function Window:_handleInput(input, processed)
 	local kc = input.KeyCode
 	if input.UserInputType == Enum.UserInputType.Keyboard and kc == self.MenuKey and not processed then
@@ -1671,15 +1712,12 @@ end
 function Window:Notify(title, body, duration) Raijin:Notify(title, body, duration) end
 function Window:Destroy() Raijin:Unload() end
 
-----------------------------------------------------------------------
--- Global input wiring (installed once, removed by Unload)
-----------------------------------------------------------------------
 function Raijin:_init()
 	if self._inited then return end
 	self._inited = true
 
 	connect(UserInputService.InputBegan, function(input, processed)
-		-- 1. a keybind is waiting for a key
+
 		local kb = Raijin.Binding
 		if kb then
 			local t, key = input.UserInputType, nil
@@ -1688,7 +1726,7 @@ function Raijin:_init()
 			else return end
 			if key == Enum.KeyCode.Unknown then return end
 			if key == Enum.KeyCode.Escape or key == Enum.KeyCode.ButtonB then
-				-- cancel, keep the old key
+
 			elseif key == Enum.KeyCode.Backspace or key == Enum.KeyCode.Delete then
 				kb:SetKey(nil)
 			else
@@ -1698,14 +1736,12 @@ function Raijin:_init()
 			return
 		end
 
-		-- 2. menu key + controller navigation
 		local win = Raijin.ActiveWindow
 		if win and not UserInputService:GetFocusedTextBox() then
 			if win:_handleInput(input, processed) then return end
 		end
 		if processed then return end
 
-		-- 3. gameplay keybinds (pad keys are ignored while the menu is open, they navigate it)
 		local menuOpen = win and win.Open
 		for _, k in ipairs(Raijin._keybinds) do
 			if k.Key and inputMatches(k, input) and not (menuOpen and isPadKey(k.Key)) then
@@ -1724,9 +1760,14 @@ function Raijin:_init()
 		end
 	end)
 
-	-- left stick acts as a d-pad
 	local stickDir
 	connect(UserInputService.InputChanged, function(input)
+		local ut = input.UserInputType
+		if ut == Enum.UserInputType.MouseMovement or ut == Enum.UserInputType.MouseWheel then
+			local hoverWin = Raijin.ActiveWindow
+			if hoverWin then hoverWin:_updateHover() end
+			return
+		end
 		if input.KeyCode ~= Enum.KeyCode.Thumbstick1 then return end
 		local win = Raijin.ActiveWindow
 		local d
@@ -1742,7 +1783,6 @@ function Raijin:_init()
 		end
 	end)
 
-	-- hold-to-repeat for d-pad / stick
 	connect(RunService.Heartbeat, function()
 		local now = os.clock()
 		local win = Raijin.ActiveWindow
@@ -1778,9 +1818,6 @@ function Raijin:Unload()
 	self._inited = false
 end
 
-----------------------------------------------------------------------
--- Settings tab: menu options + config manager
-----------------------------------------------------------------------
 local ACCENTS = {
 	gold = Color3.fromRGB(226, 168, 56), ember = Color3.fromRGB(240, 110, 60),
 	rose = Color3.fromRGB(255, 138, 168), ice = Color3.fromRGB(130, 200, 255),
@@ -1799,7 +1836,7 @@ function Window:AddSettingsTab()
 			end
 		end)
 	menu:AddToggle("raijin_notifications", {
-		Name = "notifications", Default = true, Spine = false,
+		Name = "notifications", Default = true,
 		Callback = function(v) Raijin.NotificationsEnabled = v end,
 	})
 	menu:AddSlider("raijin_scale", {
