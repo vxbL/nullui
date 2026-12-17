@@ -1335,17 +1335,20 @@ function Section:AddDropdown(flag, opts)
 
 	local gui = self.Tab.Window.Gui
 	local listBox = new("Frame", {
-		Size = UDim2.fromOffset(180, 10),
+		Size = UDim2.fromOffset(180, 0),
+		BackgroundTransparency = 1,
 		BorderSizePixel = 0, ClipsDescendants = true, Visible = false, ZIndex = 45,
 	}, gui)
 	skin(listBox, "BackgroundColor3", "ink")
 	corner(listBox, UDim.new(0, 8))
 	local listStroke = stroke(listBox, "line", 1)
+	listStroke.Transparency = 1
 	el._dropdownBox = listBox
 
 	local list = new("ScrollingFrame", {
 		Size = UDim2.new(1, -10, 1, -10), Position = UDim2.fromOffset(5, 5),
 		BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2,
+		ScrollBarImageTransparency = 1,
 		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ZIndex = 46,
 	}, listBox)
 	skin(list, "ScrollBarImageColor3", "glow")
@@ -1353,6 +1356,7 @@ function Section:AddDropdown(flag, opts)
 
 	local buttons = {}
 	local open, cursor = false, 1
+	local fadeGen = 0
 
 	local function selected(n)
 		if multi then return el.Value[n] == true end
@@ -1366,7 +1370,7 @@ function Section:AddDropdown(flag, opts)
 		local fp = field.AbsolutePosition
 		local fs = field.AbsoluteSize
 		listBox.Position = UDim2.fromOffset(fp.X, fp.Y + fs.Y + GAP)
-		listBox.Size = UDim2.fromOffset(fs.X, open and openBoxHeight() or 0)
+		listBox.Size = UDim2.fromOffset(fs.X, open and openBoxHeight() or listBox.Size.Y.Offset)
 	end
 
 	local function paint()
@@ -1410,9 +1414,10 @@ function Section:AddDropdown(flag, opts)
 			lbl.Size = UDim2.new(1, -34, 1, 0)
 			lbl.Position = UDim2.fromOffset(26, 0)
 			lbl.ZIndex = 48
+			lbl.TextTransparency = open and 0 or 1
 			table.insert(buttons, { btn = btn, label = lbl, bead = bead, name = optName })
 			btn.MouseEnter:Connect(function()
-				if not Raijin.PadMode then btn.BackgroundTransparency = 0.93 end
+				if open and not Raijin.PadMode then btn.BackgroundTransparency = 0.93 end
 			end)
 			btn.MouseLeave:Connect(paint)
 			btn.MouseButton1Click:Connect(function() el._choose(optName) end)
@@ -1430,12 +1435,30 @@ function Section:AddDropdown(flag, opts)
 
 	local lock
 	local function setOpen(v)
+		if open == v then return end
 		open = v
+		fadeGen += 1
+		local gen = fadeGen
 		if v then
 			syncBoxPos()
+			listBox.BackgroundTransparency = 1
+			listStroke.Transparency = 1
+			list.ScrollBarImageTransparency = 1
+			for _, b in ipairs(buttons) do
+				b.label.TextTransparency = 1
+				b.bead.BackgroundTransparency = 1
+			end
 			listBox.Size = UDim2.fromOffset(field.AbsoluteSize.X, 0)
 			listBox.Visible = true
-			tween(listBox, 0.22, { Size = UDim2.fromOffset(field.AbsoluteSize.X, openBoxHeight()) })
+			tween(listBox, 0.22, {
+				Size = UDim2.fromOffset(field.AbsoluteSize.X, openBoxHeight()),
+				BackgroundTransparency = 0,
+			})
+			tween(listStroke, 0.22, { Transparency = 0 })
+			tween(list, 0.22, { ScrollBarImageTransparency = 0 })
+			for _, b in ipairs(buttons) do
+				tween(b.label, 0.2, { TextTransparency = 0 })
+			end
 			tween(barV, 0.22, { BackgroundTransparency = 1 })
 			Raijin.NavLock = lock
 			for i, o in ipairs(options) do
@@ -1445,13 +1468,42 @@ function Section:AddDropdown(flag, opts)
 				end
 			end
 		else
-			tween(listBox, 0.18, { Size = UDim2.fromOffset(field.AbsoluteSize.X, 0) })
+			tween(listBox, 0.18, {
+				Size = UDim2.fromOffset(field.AbsoluteSize.X, 0),
+				BackgroundTransparency = 1,
+			})
+			tween(listStroke, 0.18, { Transparency = 1 })
+			tween(list, 0.18, { ScrollBarImageTransparency = 1 })
+			for _, b in ipairs(buttons) do
+				tween(b.label, 0.16, { TextTransparency = 1 })
+				tween(b.bead, 0.16, { BackgroundTransparency = 1 })
+			end
 			tween(barV, 0.18, { BackgroundTransparency = 0 })
 			if Raijin.NavLock == lock then Raijin.NavLock = nil end
-			task.delay(0.18, function() if not open then listBox.Visible = false end end)
+			task.delay(0.18, function()
+				if fadeGen == gen and not open then
+					listBox.Visible = false
+				end
+			end)
 		end
 		paint()
 	end
+
+	local function isInside(pos, inst)
+		if not inst or not inst.Parent or not inst.Visible then return false end
+		local p, s = inst.AbsolutePosition, inst.AbsoluteSize
+		return pos.X >= p.X and pos.X <= p.X + s.X and pos.Y >= p.Y and pos.Y <= p.Y + s.Y
+	end
+
+	connect(UserInputService.InputBegan, function(input)
+		if not open then return end
+		local t = input.UserInputType
+		if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+		local pos = UserInputService:GetMouseLocation()
+		if not isInside(pos, field) and not isInside(pos, listBox) then
+			setOpen(false)
+		end
+	end)
 
 	connect(RunService.RenderStepped, function()
 		if open and listBox.Visible and field.Parent then
